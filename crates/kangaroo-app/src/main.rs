@@ -32,7 +32,7 @@ use gpui_component::{
 use gpui_platform::application;
 use kangaroo_protocol::{
     Command, DashboardSnapshot, EngineEvent, PostingDetail, PostingRow, ScanMode, ScanState,
-    Settings,
+    Settings, TierOption,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -140,8 +140,13 @@ pub struct AppView {
     /// The search text, mirrored so the row filter can run without reading the
     /// input's buffer on every frame.
     query: String,
-    /// The location the table is filtered to, `None` for every location.
+    /// The location the table is filtered to, as a `location_tiers` key, `None`
+    /// for every location.
     location_filter: Option<String>,
+    /// The ranked location tiers the server sent. The filter offers these labels
+    /// and the table draws them, so a posting never shows a location string the
+    /// scan does not rank.
+    tiers: Vec<TierOption>,
     /// The Date column's sort direction. The delegate mirrors it; the view is
     /// the source of truth, so it can re-apply it after a new snapshot.
     sort: ColumnSort,
@@ -204,6 +209,7 @@ impl AppView {
             stage: Stage::Open,
             query: String::new(),
             location_filter: None,
+            tiers: Vec::new(),
             sort: ColumnSort::Descending,
             table_page: 1,
             page_size: 12,
@@ -237,7 +243,11 @@ impl AppView {
             &location,
             |this, _, event: &SelectEvent<SearchableVec<String>>, cx| {
                 let SelectEvent::Confirm(value) = event;
-                this.location_filter = value.clone();
+                // The select holds labels; the rows carry tier keys.
+                let options = location_options(&this.tiers, this.snapshot.as_ref());
+                this.location_filter = value
+                    .as_deref()
+                    .and_then(|label| tier_key_for_label(&options, label));
                 this.sync_table(cx);
             },
         ));
@@ -284,8 +294,8 @@ impl AppView {
     fn visible_rows(&self) -> Vec<PostingRow> {
         let query = self.query.trim().to_lowercase();
         let mut rows = self.rows_for(self.stage);
-        if let Some(location) = &self.location_filter {
-            rows.retain(|row| row.location.as_deref() == Some(location.as_str()));
+        if let Some(tier) = &self.location_filter {
+            rows.retain(|row| row.tier.as_deref() == Some(tier.as_str()));
         }
         if !query.is_empty() {
             rows.retain(|row| {
@@ -305,15 +315,29 @@ impl AppView {
         self.visible_rows().len().div_ceil(self.page_size.max(1))
     }
 
-    /// The slice of [`Self::visible_rows`] the current page shows.
+    /// The slice of [`Self::visible_rows`] the current page shows. The Location
+    /// column takes the tier label, so every row reads as one of the ranked
+    /// locations; a tier the server did not label shows its key, and a posting
+    /// with no tier keeps its own location text. The drawer always shows the
+    /// posting's own location text.
     fn page_rows(&self) -> Vec<PostingRow> {
         let page = self.table_page.clamp(1, self.total_pages().max(1));
         let page_size = self.page_size.max(1);
-        self.visible_rows()
+        let mut rows: Vec<PostingRow> = self
+            .visible_rows()
             .into_iter()
             .skip((page - 1) * page_size)
             .take(page_size)
-            .collect()
+            .collect();
+        for row in &mut rows {
+            let label = tier_label(&self.tiers, row.tier.as_deref())
+                .or(row.tier.as_deref())
+                .map(str::to_owned);
+            if let Some(label) = label {
+                row.location = Some(label);
+            }
+        }
+        rows
     }
 
     /// How many rows fit the window. The chrome and the row height come from
@@ -431,42 +455,24 @@ impl AppView {
         self.sync_table(cx);
     }
 
-    /// The distinct non-empty locations across every stage, in sorted order.
-    fn locations(&self) -> Vec<String> {
-        let Some(snapshot) = &self.snapshot else {
-            return Vec::new();
-        };
-        let mut set = std::collections::BTreeSet::new();
-        for row in snapshot
-            .open
-            .iter()
-            .chain(&snapshot.shortlisted)
-            .chain(&snapshot.applied)
-        {
-            if let Some(location) = row
-                .location
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-            {
-                set.insert(location.to_owned());
-            }
-        }
-        set.into_iter().collect()
-    }
-
-    /// Rebuild the location filter's options from the current postings, and
-    /// drop a filter value that is no longer on offer.
+    /// Rebuild the location filter's options from the ranked tier list, and
+    /// drop a filter value that is no longer on offer. The labels are config, so
+    /// the list holds only the tiers `filters.yaml` ranks.
     fn refresh_location_options(&mut self, cx: &mut Context<Self>) {
-        let locations = self.locations();
+        let options = location_options(&self.tiers, self.snapshot.as_ref());
+        let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
         let window = self.window;
         let location = self.location.clone();
         let _ = window.update(cx, |_, window, cx| {
             location.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(locations), window, cx);
+                state.set_items(SearchableVec::new(labels), window, cx);
             });
         });
-        self.location_filter = self.location.read(cx).selected_value().cloned();
+        self.location_filter = self
+            .location
+            .read(cx)
+            .selected_value()
+            .and_then(|label| tier_key_for_label(&options, label));
     }
 
     fn toggle(&mut self, id: String, cx: &mut Context<Self>) {
@@ -2084,6 +2090,7 @@ fn main() {
                                             view.open_detail(id, cx);
                                         }
                                         view.scan_state = Some(snapshot.scan_state.clone());
+                                        view.tiers = snapshot.tiers.clone();
                                         view.snapshot = Some(snapshot);
                                         view.refresh_location_options(cx);
                                         view.sync_table(cx);
@@ -2159,4 +2166,159 @@ fn kangaroo_engine_next_slot() -> DateTime<Local> {
         .and_local_timezone(Local)
         .single()
         .unwrap()
+}
+
+/// The options the location filter offers, as key and label pairs. The server's
+/// tier list comes first, in rank order; when it sent none, the distinct tier
+/// keys across the stages stand in, so an older server still gives a usable
+/// filter instead of an empty one.
+fn location_options(
+    tiers: &[TierOption],
+    snapshot: Option<&DashboardSnapshot>,
+) -> Vec<(String, String)> {
+    if !tiers.is_empty() {
+        return tiers
+            .iter()
+            .map(|tier| (tier.key.clone(), tier.label.clone()))
+            .collect();
+    }
+    let Some(snapshot) = snapshot else {
+        return Vec::new();
+    };
+    let mut keys = std::collections::BTreeSet::new();
+    for row in snapshot
+        .open
+        .iter()
+        .chain(&snapshot.shortlisted)
+        .chain(&snapshot.applied)
+    {
+        if let Some(tier) = row.tier.as_deref().filter(|tier| !tier.is_empty()) {
+            keys.insert(tier.to_owned());
+        }
+    }
+    keys.into_iter().map(|key| (key.clone(), key)).collect()
+}
+
+/// The tier key behind a filter label. The select holds labels, the rows carry
+/// keys, so every read of the select passes through here.
+fn tier_key_for_label(options: &[(String, String)], label: &str) -> Option<String> {
+    options
+        .iter()
+        .find(|(_, option)| option == label)
+        .map(|(key, _)| key.clone())
+}
+
+/// The label the table shows for a stored tier key. `None` when the server sent
+/// no tier for the posting, or no such tier, and the row then keeps its own
+/// location text.
+fn tier_label<'a>(tiers: &'a [TierOption], key: Option<&str>) -> Option<&'a str> {
+    let key = key?;
+    tiers
+        .iter()
+        .find(|tier| tier.key == key)
+        .map(|tier| tier.label.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{location_options, tier_key_for_label, tier_label};
+    use kangaroo_protocol::{DashboardSnapshot, PostingRow, TierOption};
+
+    fn sample() -> Vec<TierOption> {
+        vec![
+            TierOption {
+                key: "vancouver".into(),
+                label: "Greater Vancouver".into(),
+            },
+            TierOption {
+                key: "remote".into(),
+                label: "Remote US / anywhere".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_tier_key_draws_its_label() {
+        assert_eq!(
+            tier_label(&sample(), Some("remote")),
+            Some("Remote US / anywhere")
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_falls_back_to_the_location_text() {
+        assert_eq!(tier_label(&sample(), Some("bay_area")), None);
+        assert_eq!(tier_label(&sample(), None), None);
+    }
+
+    #[test]
+    fn no_tier_list_falls_back_to_the_location_text() {
+        assert_eq!(tier_label(&[], Some("vancouver")), None);
+    }
+
+    #[test]
+    fn the_filter_offers_the_ranked_tiers_in_order() {
+        let options = location_options(&sample(), None);
+        assert_eq!(
+            options,
+            vec![
+                ("vancouver".to_string(), "Greater Vancouver".to_string()),
+                ("remote".to_string(), "Remote US / anywhere".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_server_still_gives_a_filter_from_the_row_tiers() {
+        let mut snapshot = DashboardSnapshot::default();
+        for (id, tier) in [("a", "toronto"), ("b", "vancouver"), ("c", "toronto")] {
+            snapshot.open.push(PostingRow {
+                id: id.into(),
+                company: "Co".into(),
+                title: "Junior Software Engineer".into(),
+                location: Some("Toronto, Ontario, Canada".into()),
+                url: None,
+                source: "ats".into(),
+                ats: None,
+                tier: Some(tier.into()),
+                score: Some(50),
+                age_days: Some(1),
+                posted: None,
+                expires_on: None,
+                brief_status: None,
+                has_text: false,
+                applied_at: None,
+            });
+        }
+        let options = location_options(&[], Some(&snapshot));
+        assert_eq!(
+            options,
+            vec![
+                ("toronto".to_string(), "toronto".to_string()),
+                ("vancouver".to_string(), "vancouver".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_tiers_and_no_rows_offers_nothing() {
+        assert!(location_options(&[], None).is_empty());
+    }
+
+    /// The table filters on the tier key, so a confirmed label must come back
+    /// as the key. A label stored by mistake matches no row and empties the
+    /// table.
+    #[test]
+    fn a_confirmed_label_maps_back_to_the_tier_key() {
+        let options = location_options(&sample(), None);
+        assert_eq!(
+            tier_key_for_label(&options, "Greater Vancouver"),
+            Some("vancouver".to_string())
+        );
+        assert_eq!(
+            tier_key_for_label(&options, "Remote US / anywhere"),
+            Some("remote".to_string())
+        );
+        assert_eq!(tier_key_for_label(&options, "vancouver"), None);
+    }
 }

@@ -23,9 +23,9 @@ wins, because it describes what runs.
 | `kangaroo-brief` | Three-stage brief chain, validator, SQLite brief rows | 5 |
 | `kangaroo-cli` | `import`, `scan`, `sweep`, `retry`, `prune`, `probe-ats`, `harvest` | — |
 | `kangaroo-server` | Menu-bar agent: engine owner, SQLite owner, Unix-socket server | — |
-| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting | 19 |
+| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting | 26 |
 
-82 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
+89 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
 
 ## Run it
 

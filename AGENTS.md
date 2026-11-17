@@ -122,10 +122,12 @@ retries it.
 The title bar is drawn by the app: the wordmark, the current section, the scan state and the
 scan button. AppKit keeps only the traffic lights, placed at the left of that bar.
 
-The table draws date, location, company and title. A row click opens the detail panel on the
-right, and `Esc` closes it. The panel asks for `PostingDetail`, which carries the cached
-text, the salary and keyword fields, and the brief. In the Open tab a column of ticks marks rows
-for one batch brief.
+The table draws date, location, company and title. The location is the tier label from
+`filters.yaml`, so every row reads as one of the seven ranked locations, and the filter offers
+only those seven; the panel shows the posting's own location text. A row click opens the detail
+panel on the right, and `Esc` closes it. The panel asks for `PostingDetail`, which carries the
+cached text, the salary and keyword fields, and the brief. In the Open tab a column of ticks
+marks rows for one batch brief.
 
 The page size follows the window height, not a fixed count: the app divides the space left by
 the chrome by the row height, so the table never ends in blank space.

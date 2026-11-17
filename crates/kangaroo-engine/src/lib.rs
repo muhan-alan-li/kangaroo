@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 pub use kangaroo_protocol::{
     BriefDetail, Command, DashboardSnapshot, EngineEvent, ErrorKind, LastScan, PostingDetail,
-    PostingRow, ScanMode, ScanState, Settings,
+    PostingRow, ScanMode, ScanState, Settings, TierOption,
 };
 
 mod descriptions;
@@ -355,6 +355,7 @@ async fn snapshot(
         board_failing: 0,
         board_broken: 0,
         settings: serde_json::Value::Null,
+        tiers: tier_options(),
     };
     if let Some(pool) = pool {
         out.live_postings =
@@ -691,6 +692,35 @@ async fn unapply(pool: &SqlitePool, posting_ids: &[String]) {
             .await;
     }
     let _ = tx.commit().await;
+}
+/// The ranked location tiers from `filters.yaml`, in rank order. The window
+/// labels and filters locations with this list, so it never offers a location
+/// the scan does not rank. A missing or broken file yields an empty list, and
+/// the window then shows the posting's own location text.
+fn tier_options() -> Vec<TierOption> {
+    let root = std::env::var_os("KANGAROO_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    let Ok(text) = fs::read_to_string(root.join("data/config/filters.yaml")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return Vec::new();
+    };
+    doc.get("location_tiers")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|tier| {
+            let key = tier.get("name")?.as_str()?.to_owned();
+            let label = tier
+                .get("label")
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or(&key)
+                .to_owned();
+            Some(TierOption { key, label })
+        })
+        .collect()
 }
 fn read_config_files() -> usize {
     fs::read_dir("data/config")

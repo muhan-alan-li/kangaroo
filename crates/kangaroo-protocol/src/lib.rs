@@ -134,6 +134,14 @@ pub struct PostingDetail {
     pub brief: Option<BriefDetail>,
 }
 
+/// One row of the location filter: the `location_tiers` key a posting carries
+/// in its `tier` field, and the label the window shows for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TierOption {
+    pub key: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub live_postings: i64,
@@ -167,6 +175,11 @@ pub struct DashboardSnapshot {
     /// keeping its own copy of the file.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// The ranked location tiers from `filters.yaml`, in rank order. The window
+    /// labels and filters locations with this list, so it never offers a
+    /// location the scan does not rank.
+    #[serde(default)]
+    pub tiers: Vec<TierOption>,
 }
 
 #[allow(clippy::large_enum_variant)]
