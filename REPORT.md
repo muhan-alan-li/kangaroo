@@ -1,6 +1,6 @@
 # Kangaroo Rust App
 
-**Branch:** `rust-app` · **Date:** 2026-11-13 · **State:** backend ported, dashboard in
+**Branch:** `rust-app` · **Date:** 2026-11-19 · **State:** backend ported, dashboard in, profile and setup in
 
 A native macOS app that replaces the Python server and the web dashboard. The engine is Rust,
 the UI is GPUI with `gpui-component`, and the state is SQLite. The YAML files in `data/config/`
@@ -15,17 +15,17 @@ wins, because it describes what runs.
 
 | Crate | Duty | Tests |
 |---|---|---|
-| `kangaroo-core` | Posting id and dedupe key, apply signatures, filters, score and order, parsing, keywords, config | 11 |
+| `kangaroo-core` | Posting id and dedupe key, apply signatures, filters, score and order, parsing, keywords, config, the profile and the metro catalog | 33 |
 | `kangaroo-db` | SQLite pool, migrations, import | — |
 | `kangaroo-protocol` | The command, event and dashboard types shared by both processes | — |
 | `kangaroo-scan` | Egress guard, the source trait, and one module per feed | 33 |
-| `kangaroo-engine` | Engine thread, scheduler, scan lock, scan pipeline, ledger, board health, brief/apply commands, snapshot, one-posting detail | 13 |
+| `kangaroo-engine` | Engine thread, scheduler, scan lock, scan pipeline, ledger, board health, brief/apply commands, profile save, snapshot, one-posting detail | 16 |
 | `kangaroo-brief` | Three-stage brief chain, validator, SQLite brief rows | 5 |
 | `kangaroo-cli` | `import`, `scan`, `sweep`, `retry`, `prune`, `probe-ats`, `harvest` | — |
 | `kangaroo-server` | Menu-bar agent: engine owner, SQLite owner, Unix-socket server | — |
-| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting | 26 |
+| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting, first-run setup and the profile page | 28 |
 
-89 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
+115 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
 
 ## Run it
 
@@ -63,6 +63,91 @@ The macOS status item has no GPUI form, so `kangaroo-server` writes it directly 
 through `objc2`. AppKit retains neither the item nor its target, so both live in `thread_local`
 storage. The item shows the kangaroo mark, not a word: `assets/kangaroo-menubar.png` as a template
 image, which the menu bar tints for the light and dark themes.
+
+## Profile and setup
+
+The search is per user. `data/profile/profile.yaml` holds the candidate, the resume path and
+the name of the file it came from, the role kinds and levels, the current city, work
+arrangements and relocation answer, the remote country policy, the salary range, and
+per-country work authorization and sponsorship. It is gitignored, and the app writes
+it.
+
+Ingestion also normalizes each posting's raw location into city, region, country, coordinates
+and a remote flag. `kangaroo-core/src/gazetteer.rs` embeds a CA/US subset of GeoNames
+`cities15000` (~3,900 rows, ~143 KB, CC-BY 4.0); `locations.rs` does the parsing with no
+network call. Migration `0004` stores the result on every posting.
+
+`kangaroo-core/src/profile.rs` turns that file into the filter document the scan already
+reads. `filters.rs`, `pipeline.rs` and the source modules keep the YAML contract they had, so
+there is one implementation of a title match, a tier lookup and a level gate. The profile
+supplies the words and the tiers; the matching code is unchanged.
+
+- **Roles are two questions, backed by a catalog.** `kangaroo-core/src/roles.rs` holds
+  `ROLE_KINDS`, the 14 single-select cards the Roles step draws, plus `ROLE_FAMILIES`, the
+  Q2 areas grouped under them. Both questions draw the same selectable cards and Q2 holds
+  any number of areas. Levels use the same cards and hold any number too; the age field
+  reads "Ignore postings older than _ days". Q2 and the exact-title field appear only after
+  a kind is chosen; changing the kind clears the areas. Data and ML stay inside Software
+  engineering, and the level-II gate is software-only. A profile stores only family keys,
+  so a new area
+  needs no profile rewrite. The old software keys still compile to the same filters.
+- **Setup is neutral.** No family, title, level or salary floor is preselected. A candidate
+  can finish with a typed title alone, with catalog families alone, or with both. The old
+  unconditional title kills (`technician`, `nurse`, and the rest) are gone; `exclude.titles`
+  is the candidate's own list, editable on the Pay step.
+- **Non-tech families switch off the software level-II gate**, and bring lab, biology,
+  research and animal-welfare title and domain words into the filter document.
+- **First run** shows a five-step wizard over the whole window: About you, Roles, Places, Pay &
+  eligibility, Review. The navigation column and the scan controls are hidden. Finishing
+  writes the profile and `resume.md`, and the next dashboard opens Postings. The About you
+  step takes the resume as a PDF or DOCX file, not pasted text; it also collects a personal
+  site and a LinkedIn URL. There is no skills field. No step or field has caption text.
+  Places asks for a current city through a searchable picker backed by the `cities15000`
+  gazetteer (a real city, not a metro alias), how the candidate wants to work (Remote /
+  Hybrid / In person, multi-select), the Canada-vs-US remote split when Remote is chosen,
+  and whether they will relocate. Radius is left to the search flow; relocation sets
+  `accept_any_location` so location no longer drops a posting. Pay asks for a salary range
+  in CAD or USD and per-country work authorization and sponsorship; company and title
+  exclusions are gone.
+- **The wizard follows GPUI's layout and event model.** A progress bar and numbered stepper
+  sit above the fields at every window width; there is no side rail. The steps are progress
+  markers and buttons: visited steps can be reopened, future ones cannot be skipped. Return
+  advances a field, Return in a title or city field adds the chip, and Command-Return advances
+  from anywhere; `SetupNext` and `SetupFinish` are scoped to a `Setup` key context and share
+  those handlers with the buttons. Fields, step buttons and the chip removals carry AccessKit
+  roles and labels, and a step change moves focus to the panel so the new question is
+  announced. The card and the progress bar keep one fixed width on every step, and the card
+  one fixed height; only the card's body scrolls when its fields outgrow it. The footer stays
+  beside it, so Back/Next remain visible.
+- **Resume files are read on the Mac.** `kangaroo-app/src/resume_file.rs` opens an
+  `NSOpenPanel` limited to DOCX and PDF, reads DOCX through AppKit's Office Open XML importer
+  and PDFs through PDFKit, and puts the extracted text in the form. The document itself is
+  not copied into the profile; briefs keep reading `data/profile/resume.md`. Choosing or
+  removing a file marks the form dirty, so the next save writes an empty buffer too.
+- **After that** the same fields are the Profile page under System, with one Save. Its four
+  section boxes fold up from a keyboard-operable header with a chevron and `aria-expanded`;
+  the wizard's boxes never collapse. Save is
+  disabled while clean and during the write, and shows its status beside the button. The
+  server acknowledges the write with `EngineEvent::ProfileSaved`; until then the form stays
+  editable and the wizard stays open. A failed write pins its message to a field and focuses
+  that control. Each hint sits under its label, and validation appears under the field it
+  names as an alert. The stepper and chip removals are tab stops that answer Enter and Space;
+  future steps are inert status markers. Country and currency use a `RadioGroup`.
+- **Sizing** lives in `crates/kangaroo-app/src/tokens.rs`: a rem-based scale for the values
+  GPUI's own helpers do not name, so the forms zoom with the base font. Raw `px(...)` remains
+  only for physical chrome and window bounds.
+- **Precedence.** A profile file wins over `data/config/filters.yaml`, even before setup is
+  finished, so an unfinished search matches nothing instead of borrowing the old rules. Only
+  a workspace with no profile reads the fallback file.
+- **Schedule.** The 09:00/13:00/17:00 slot does not scan until the profile is complete.
+- **Sources.** `sources_document` rewrites the `jobbank` location and search strings, and
+  the query words for `linkedin` and the `workday`/`jsonboards`/`icims` blocks under
+  `ats_boards`, from the profile. The new-grad feeds, Remotive and Work at a Startup still
+  carry their own software defaults and are not yet profile-driven.
+- **Briefs** read the profile's resume path and name, so the prompt says whose resume it is.
+
+`--setup-step N` opens setup at a step and `--profile` opens the profile page; both exist for
+screenshots and manual checks.
 
 ## The mark
 

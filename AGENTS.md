@@ -18,7 +18,8 @@ under `archive/`; they are out of the build here and still run production on `ma
 | Path | Contents |
 |---|---|
 | `data/candidate/` | Source of truth for every application field: `candidate_profile.yaml` (resume plus `answers_bank`), `resume-text.md`, `resume/`, `documents/`, `outreach-voice/`, `outreach-samples/` |
-| `data/config/` | `sources.yaml`, `filters.yaml`, `ats_boards.yaml`, `workday_boards.yaml`, `json_boards.yaml`, `icims_boards.yaml`, `workday_tombstones.yaml`, `source_candidates.md`, and the prompt templates |
+| `data/config/` | `sources.yaml`, `filters.yaml` (fallback only), `ats_boards.yaml`, `workday_boards.yaml`, `json_boards.yaml`, `icims_boards.yaml`, `workday_tombstones.yaml`, `source_candidates.md`, and the prompt templates |
+| `data/profile/` | Gitignored. The user's search: `profile.yaml` (candidate, targets, places, comp, eligibility) and `resume.md`. Written by setup, read on every scan |
 | `data/state/` | Gitignored. The Rust app keeps `kangaroo.db` (postings, the `seen` ledger, runs, descriptions, board health, briefs), `.scan.lock`, and the archived Python files: `last_scan.json`, `portal_feed.jsonl`, `descriptions.json`, `seen.jsonl`, `board_health.json`, `workday_sweep.json`, `sg_boards.json`, `applied.json`, `briefs/`, `scan.log`, `retry.log` |
 | `archive/` | The Python workspace, kept for reference: `server/` (API, scan, brief, jobs, tests), `client/` (Preact dashboard), `docker/` (scan and retry image), `systemd/` (the two user timers). Nothing on this branch reads it |
 | `crates/` | The Rust app: `kangaroo-core`, `kangaroo-db`, `kangaroo-protocol`, `kangaroo-scan`, `kangaroo-engine`, `kangaroo-brief`, `kangaroo-cli`, `kangaroo-server` (the menu-bar agent that owns the engine and SQLite), `kangaroo-app` (the GPUI client) |
@@ -40,6 +41,90 @@ under `archive/`; they are out of the build here and still run production on `ma
 
 There is no agent in the scan loop. A scan cannot score postings or draft text. The app shows
 the deterministic keyword score from `kangaroo-core`.
+
+## Profile and setup
+
+The search belongs to the user, not to the repository. `data/profile/profile.yaml` is the
+source of truth: the candidate and resume, the role kinds and levels, the current city,
+work arrangements and relocation answer, the remote country policy, the salary range and
+per-country work authorization and sponsorship. The core crate
+turns it into the filter document the scan already reads
+(`kangaroo_core::profile::Profile::to_filters`), so titles, tiers, level rules and the entry
+score bonus have one implementation and one YAML shape.
+
+- **First run shows the wizard.** With no completed profile the window is a five-step setup:
+  You, Roles, Places, Pay & eligibility, Review. It covers the navigation column and hides the
+  scan controls. Finishing writes the profile and the resume, then opens Postings. The progress
+  bar and numbered stepper sit above the fields at every width; visited steps are clickable but
+  future steps cannot be skipped. Return advances a field (or adds a title/city chip), and
+  Command-Return advances from anywhere; both share one handler with the Back/Next/Finish
+  buttons. The footer stays below the scrolling card, and the panel holds focus after a step
+  change so the new question is announced. The About you step takes a PDF or DOCX file and
+  extracts its text on the Mac, and collects a personal site and LinkedIn URL; it has no skills
+  field and no paste box. No step has a subheading, and no field has a caption below its label;
+  only an error is drawn under a control. The card and the progress bar keep one fixed width
+  (and the card one fixed height) on every step; only the card's body scrolls when its fields
+  overflow. Places asks the current city through a searchable text picker: the candidate types
+  a city and matches one real row from the bundled `cities15000` gazetteer, never a metro alias
+  like "Greater Vancouver". The other three answers use the same cards: how they want to work
+  (Remote / Hybrid / In person, multi-select), the Canada-vs-US remote split when Remote is
+  chosen, and whether they will relocate. Radius is not asked here — it
+  belongs to the search and filtering flow. Relocation sets `accept_any_location` in the filter
+  document, so location stops being a reason to drop a posting. Pay asks for a salary range
+  (minimum and optional ceiling in CAD or USD) and per-country answers: authorized to work in
+  Canada and/or the US, sponsorship needed in Canada and/or the US, and TN eligibility. There
+  are no company or title exclusion fields. The scan still filters on the range's minimum;
+  the ceiling is carried into the filter document for the brief.
+- **After that the same fields are a page.** Profile sits under System and saves in place.
+  Its four section boxes are collapsible via a keyboard-operable header with a chevron and
+  `aria-expanded`; the wizard's boxes never collapse. The two views share one form, so they
+  cannot drift. Save is disabled until a field changes
+  and while a write is in flight; its own status sits beside it. The write is acknowledged by
+  `EngineEvent::ProfileSaved`, so nothing is reported as saved before the server confirms it.
+- **Errors live with the field.** Validation names the field it belongs to; the message is
+  drawn under that control, announced as an alert, and focus moves to it. Hints sit under their
+  label rather than after the control, where they would read as the next field's caption.
+- **Custom button-role controls are keyboard-operable.** Step markers and chip removals are
+  tab stops and answer Enter and Space; future steps are plain status markers, not buttons that
+  ignore a press. Short visible choices (country, currency) use `RadioGroup` rather than
+  primary-coloured toggles.
+- **Size and spacing come from one rem scale.** `kangaroo-app/src/tokens.rs` holds the few
+  dimensions GPUI's own helpers do not name; raw `px(...)` is left only for physical chrome
+  (hairlines, window bounds, traffic-light inset).
+- **A profile file beats `filters.yaml`, complete or not.** An unfinished profile has no
+  places and therefore matches nothing; it never quietly borrows the old rules. Only a
+  workspace with no profile at all reads `filters.yaml`, and that path is for the command
+  line on old data.
+- **The scheduler waits for setup.** A scheduled slot does not scan while the profile is
+  incomplete, so the table cannot fill with another search's postings.
+- **Places come from a catalog plus free text.** `kangaroo_core::places::METROS` holds the
+  metro areas with their suburbs and their lookalike names (Richmond BC, London ON). A custom
+  city matches that name only. The profile copies the resolved place, so a catalog edit does
+  not move a user's criteria.
+- **The place logic is North American.** The catalog, the metro provinces and states, and
+  the remote country rules cover Canada and the United States. A custom city picks one of
+  those two countries. A posting outside both is dropped. Ingestion now normalizes each
+  posting's raw location into city, region, country, coordinates and a remote flag, using
+  the bundled GeoNames `cities15000` subset in `crates/kangaroo-core/src/gazetteer.rs`
+  (data © GeoNames, CC-BY 4.0). The parse lives in `locations.rs`; no network call is made.
+- **Roles are two questions.** The Roles step first asks for one broad kind from
+  `kangaroo_core::roles::ROLE_KINDS` (Software engineering, Lab, Healthcare, Engineering,
+  Animal welfare, Finance, Sales, Marketing & comms, Operations, Policy, Education, Legal, HR,
+  Creative, or "Other — I'll type titles"), then for the areas inside that kind from
+  `ROLE_FAMILIES`. Both questions use the same selectable cards; Q2 is multi-select and
+  shows every area of the chosen kind. Q2 and the exact-title field do not exist until Q1
+  is answered; changing the kind clears the areas. Levels use the same cards and are also
+  multi-select; the age field reads "Ignore postings older than _ days". Data and ML stay
+  inside Software engineering. The level gate is software-only. A profile still stores only
+  family keys, and typed titles alone can finish setup; no kind, area, title, level or salary
+  floor is preselected. The old unconditional title kills (`technician`, `nurse`) are gone;
+  `exclude.titles` is the candidate's own list.
+- **The job boards follow the profile.** `sources_document` replaces the `jobbank` location
+  and search strings, plus the `linkedin` keywords and the `workday`/`jsonboards`/`icims`
+  query words under `ats_boards`, with strings derived from the chosen roles. The new-grad
+  feeds, Remotive and Work at a Startup still carry their own software defaults.
+- **A finished setup is a timestamp.** `onboarding.completed_at` marks the profile as in use;
+  remove it (or press "Walk through setup") to see setup again.
 
 ## Sources
 
@@ -121,6 +206,9 @@ retries it.
 
 The title bar is drawn by the app: the wordmark, the current section, the scan state and the
 scan button. AppKit keeps only the traffic lights, placed at the left of that bar.
+
+The navigation has Pipeline (Postings, Shortlist, Applied) and System (Health, Profile,
+Settings). Profile edits the same search that setup asked for.
 
 The table draws date, location, company and title. The location is the tier label from
 `filters.yaml`, so every row reads as one of the seven ranked locations, and the filter offers
