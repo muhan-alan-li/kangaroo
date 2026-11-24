@@ -27,5 +27,24 @@ kangaroo-protocol = { path = "../kangaroo-protocol" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage"] }
-objc2-foundation = { version = "0.3", features = ["NSData", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSAttributedString",
+    "NSImage",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSResponder",
+    "NSSavePanel",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDictionary",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "objc2-core-foundation",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
