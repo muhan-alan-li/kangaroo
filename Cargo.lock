@@ -3361,6 +3361,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
  "serde_json",
 ]
 
@@ -3371,6 +3372,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui-pre-reqwest",
+ "kangaroo-core",
  "regex",
  "serde",
  "serde_json",
@@ -3450,6 +3452,7 @@ dependencies = [
 name = "kangaroo-protocol"
 version = "0.1.0"
 dependencies = [
+ "kangaroo-core",
  "serde",
  "serde_json",
 ]
@@ -4554,6 +4557,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
 dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]

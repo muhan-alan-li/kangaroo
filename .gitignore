@@ -17,6 +17,10 @@ __pycache__/
 # and the outreach voice and samples. Personal data -- never commit.
 data/candidate/
 
+# The user's own search: profile.yaml, the resume text, and later answers. Personal
+# data -- never commit. The app writes it during setup.
+data/profile/
+
 # Generated local state: the dedupe ledger, cached postings and descriptions, briefs,
 # the outreach log, board health, the sweep cache, logs, and resume backups. Some of it
 # is personal (outreach.jsonl holds contacts).

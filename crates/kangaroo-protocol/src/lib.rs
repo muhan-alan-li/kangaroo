@@ -6,6 +6,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// The bundled city table the location picker searches.
+pub use kangaroo_core::gazetteer::{self as cities_catalog, City, Coords};
+/// The user's search profile, re-exported so the app does not depend on the
+/// core crate directly.
+pub use kangaroo_core::places::{self as places_catalog, Metro, Place};
+pub use kangaroo_core::profile::{
+    Candidate, CompFloor, Eligibility, Exclusions, Onboarding, PROFILE_DIR, Places, Profile,
+    RESUME_FILE, Remote, Targets,
+};
+/// The role catalog the setup form draws. The profile stores only the keys.
+pub use kangaroo_core::roles::{self as roles_catalog, RoleFamily};
+
 /// The socket both processes use unless `KANGAROO_SOCKET_PATH` overrides it.
 pub fn default_socket_path() -> PathBuf {
     std::env::var_os("KANGAROO_SOCKET_PATH")
@@ -50,6 +62,16 @@ pub enum Command {
     SaveSettings {
         settings: Settings,
     },
+    /// Write the user's profile. When `resume_text` is present the server also
+    /// writes the resume file the brief engine reads. The profile is marked
+    /// complete when it is saved from setup, so the app stops showing it.
+    SaveProfile {
+        profile: Box<Profile>,
+        #[serde(default)]
+        resume_text: Option<String>,
+    },
+    /// Ask for the resume text, for the profile form's editor.
+    LoadResume,
     RefreshConfig,
     /// Re-send the current dashboard snapshot. The event stream keeps no
     /// retained value, so a client that connects after the server's first
@@ -175,6 +197,10 @@ pub struct DashboardSnapshot {
     /// keeping its own copy of the file.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// The user's search profile, or `None` before setup has run. A profile
+    /// that is present but not complete still means "show setup".
+    #[serde(default)]
+    pub profile: Option<Profile>,
     /// The ranked location tiers from `filters.yaml`, in rank order. The window
     /// labels and filters locations with this list, so it never offers a
     /// location the scan does not rank.
@@ -191,6 +217,17 @@ pub enum EngineEvent {
     BriefUpdated {
         posting_id: String,
         state: String,
+    },
+    /// The resume text, in reply to `Command::LoadResume`.
+    Resume {
+        text: Option<String>,
+    },
+    /// The outcome of `Command::SaveProfile`. The window keeps the user's
+    /// input and the wizard open until this arrives, so a failed write is not
+    /// reported as a success.
+    ProfileSaved {
+        ok: bool,
+        message: String,
     },
     Error {
         kind: ErrorKind,

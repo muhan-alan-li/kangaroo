@@ -1,6 +1,11 @@
 pub mod config;
 pub mod filters;
+pub mod gazetteer;
 pub mod keywords;
+pub mod locations;
 pub mod parsing;
 pub mod pipeline;
+pub mod places;
 pub mod posting;
+pub mod profile;
+pub mod roles;
