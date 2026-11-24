@@ -1,6 +1,6 @@
 # Posting brief
 
-You are preparing a brief for ONE job posting, for Muhan Li. Nothing here sends anything, applies
+You are preparing a brief for ONE job posting, for this candidate. Nothing here sends anything, applies
 to anything, or writes to any ledger: this is read-only research that ends in one JSON file.
 
 ## The posting
@@ -12,19 +12,19 @@ to anything, or writes to any ledger: this is read-only research that ends in on
 - tier: {{TIER}} (score {{SCORE}})
 - url: {{URL}}
 
-The scan already matched these against his resume:
+The scan already matched these against their resume:
 
 - posting mentions: {{KEYWORDS}}
-- he already has: {{SKILLS_HAVE}}
-- not on his resume: {{SKILLS_GAP}}
+- they already has: {{SKILLS_HAVE}}
+- not on their resume: {{SKILLS_GAP}}
 
 ## Read these first
 
-- `{{ROOT}}/candidate/resume-text.md` — the only record of what he actually built, generated from his
+- `{{ROOT}}/candidate/resume-text.md` — the only record of what they actually built, generated from their
   resume PDFs. Quote its wording; do not paraphrase it into something grander.
-- `{{ROOT}}/candidate/candidate_profile.yaml` — his history and canned answers. Note that the Apera AI
-  role is titled **Software Engineer Intern** on the current resume, so never describe his experience
-  as full-time professional experience.
+- `{{ROOT}}/candidate/candidate_profile.yaml` — their history and canned answers. Take each role's
+  title and level from the resume as written; never promote a project, internship or volunteer role
+  into full-time professional experience.
 
 If the posting text is not supplied below, fetch `{{URL}}` yourself and read it.
 
@@ -42,15 +42,15 @@ Write ONE JSON object to `{{OUTPUT_PATH}}` with `write_file`. No prose around it
 {
   "key_skills": ["the posting's actual requirements, most important first, in its own words"],
   "tailoring": {
-    "lead_with": "the one thing of his to lead with, and the sentence to open with, grounded in resume-text.md",
+    "lead_with": "the one thing of theirs to lead with, and the sentence to open with, grounded in resume-text.md",
     "reword": [
       {
-        "where": "the resume section and line, e.g. 'Experience, Apera AI, first bullet'",
+        "where": "the resume section and line, e.g. 'Experience, <employer>, first bullet'",
         "before": "the line exactly as the resume reads now, quoted from resume-text.md",
         "after": "the replacement wording"
       }
     ],
-    "missing": ["what this posting wants that he genuinely does not have — do not invent it"],
+    "missing": ["what this posting wants that they genuinely do not have — do not invent it"],
     "notes": "anything else honest and useful: the level, a red flag, a date issue, the apply route"
   },
   "contacts": [
@@ -69,8 +69,8 @@ Write ONE JSON object to `{{OUTPUT_PATH}}` with `write_file`. No prose around it
 
 ## The rules that matter
 
-- **Never invent a fact about him.** `missing` is where honesty lives. A gap named plainly costs him
-  nothing; a gap glossed over costs him the interview.
+- **Never invent a fact about them.** `missing` is where honesty lives. A gap named plainly costs them
+  nothing; a gap glossed over costs them the interview.
 - **`reword` is an edit, not advice.** `before` is the line as the resume reads now, copied from
   `resume-text.md`; `after` is what it should say instead. Never put the advice in `before` and never
   invent a line that is not on the resume. If an edit is only a direction with no line to replace,
@@ -83,8 +83,8 @@ Write ONE JSON object to `{{OUTPUT_PATH}}` with `write_file`. No prose around it
   and return an empty `contacts` list — an empty list is a correct answer, a guessed address is not.
 - **Grep raw HTML for addresses.** Cloudflare-protected pages hide them in `__cf_email__` spans and
   `mailto:` hrefs; a text-only scan reports "no address" for a page that publishes one.
-- **Never write to LinkedIn**, and never contact anyone. This brief is information for him.
+- **Never write to LinkedIn**, and never contact anyone. This brief is information for them.
 - **Keep it tight.** `key_skills` is the things the posting actually asks for, not every technology
   named — at most 8 words per item. `reword` is two or three concrete edits, not a rewrite: each is
-  one edit, with a `before` quoted from the current resume and an `after` that replaces it. He reads
+  one edit, with a `before` quoted from the current resume and an `after` that replaces it. They read
   this on a phone.

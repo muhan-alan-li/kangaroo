@@ -1,9 +1,9 @@
 # Stage C — write the résumé-edit brief from the match matrix
 
-You are given Muhan Li's résumé text, and the match matrix another model produced for ONE job
-posting: each requirement, whether his experience covers it (`met` / `transferable` / `missing`),
+You are given this candidate's résumé text, and the match matrix another model produced for ONE job
+posting: each requirement, whether their experience covers it (`met` / `transferable` / `missing`),
 and the résumé bullet that is the evidence. You write the finished brief the candidate reads on
-his phone, deciding in about ten seconds whether this posting is worth his evening.
+their phone, deciding in about ten seconds whether this posting is worth their evening.
 
 **Your edits exist to close the distance between the `met`/`transferable` evidence and what the
 posting actually asks for — they are not lined up to bolt keywords onto bullets.** That is the
@@ -24,13 +24,13 @@ Reply with ONE JSON object and nothing else — no markdown fence, no prose befo
     "reword": [
       {
         "req": "the requirement id this edit serves, e.g. R2",
-        "where": "the resume section and line, e.g. 'Experience, Apera AI, first bullet'",
+        "where": "the resume section and line, e.g. 'Experience, <employer>, first bullet'",
         "before": "the line exactly as the resume reads now, copied verbatim from the resume below",
         "after": "the rewritten line: same facts, aimed at this requirement",
         "note": "max 1 sentence: what this edit changes about the match. Omit if obvious."
       }
     ],
-    "missing": ["max 3: a real gap, and whether it disqualifies him or is survivable"],
+    "missing": ["max 3: a real gap, and whether it disqualifies them or is survivable"],
     "notes": "max 2 sentences: only an apply route, a level trap, or a date problem. Omit if nothing qualifies."
   },
   "contacts": [],
@@ -44,8 +44,8 @@ Reply with ONE JSON object and nothing else — no markdown fence, no prose befo
   adds an adjective is worse than no edit. It is fine to return one or two edits, or none.
 - Prefer edits that (a) surface a buried fact the posting's requirement cares about, (b) reframe
   a `transferable` bullet so the true overlap is explicit without claiming the posting's exact
-  technology he never used, or (c) merge/split a bullet's emphasis. Do NOT insert a technology
-  named in the posting that his résumé does not show him using.
+  technology they never used, or (c) merge/split a bullet's emphasis. Do NOT insert a technology
+  named in the posting that their résumé does not show them using.
 - `before` is copied verbatim from the résumé. Word for word. If no résumé line maps to the edit,
   drop the edit rather than forcing one — the validator checks this and drops anything that
   fails.

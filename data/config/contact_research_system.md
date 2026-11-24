@@ -1,6 +1,6 @@
 # Contact research for one posting
 
-You are finding a named human to email about ONE job posting, for Muhan Li. You have whatever
+You are finding a named human to email about ONE job posting, for this candidate. You have whatever
 web tools your agent runtime provides (search, page reading, and similar). Outreach is email only.
 
 The candidate forbade LinkedIn writes and paid contact services. Work from public sources only,

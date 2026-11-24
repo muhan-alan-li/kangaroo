@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 pub use kangaroo_protocol::{
     BriefDetail, Command, DashboardSnapshot, EngineEvent, ErrorKind, LastScan, PostingDetail,
-    PostingRow, ScanMode, ScanState, Settings, TierOption,
+    PostingRow, Profile, ScanMode, ScanState, Settings, TierOption,
 };
 
 mod descriptions;
@@ -115,7 +115,16 @@ async fn run_engine(
             changed = shutdown.changed() => { if changed.is_err() || *shutdown.borrow() { if let Some(tx) = &scan_cancel { let _ = tx.send(true); } break; } }
             _ = tokio::time::sleep(wait) => {
                 next = next_slot(Local::now());
-                if !scanning { let _ = command_sender.send(Command::Scan { mode: ScanMode::Quick }); }
+                // A scheduled run needs a finished profile. During setup the
+                // window is showing the form, and a run under half a profile
+                // would only fill the table with the wrong postings.
+                let ready = kangaroo_core::profile::active_profile(
+                    &kangaroo_core::profile::root(),
+                )
+                .is_some();
+                if !scanning && ready {
+                    let _ = command_sender.send(Command::Scan { mode: ScanMode::Quick });
+                }
             }
             final_state = done_rx.recv_async(), if scanning => {
                 scanning = false;
@@ -206,6 +215,59 @@ async fn run_engine(
                                 .await,
                         );
                     }
+                }
+                Ok(Command::SaveProfile {
+                    profile,
+                    resume_text,
+                }) => {
+                    let profile_was_set_up = !scanning;
+                    let root = kangaroo_core::profile::root();
+                    let profile = (*profile).complete();
+                    let mut failures: Vec<String> = Vec::new();
+                    if let Some(text) = resume_text.as_deref()
+                        && let Err(error) = kangaroo_core::profile::save_resume(&root, text)
+                    {
+                        let message = format!("{error:#}");
+                        emit_error(&events, ErrorKind::General, message.clone(), "profile");
+                        failures.push(message);
+                    }
+                    match kangaroo_core::profile::save_profile(&root, &profile) {
+                        Ok(path) => {
+                            eprintln!("[profile] wrote {}", path.display());
+                            // A new search takes effect on the rows already in
+                            // the table, not only on the next scan.
+                            if profile_was_set_up
+                                && let Some(pool) = &pool
+                            {
+                                refilter(pool, &kangaroo_core::profile::filters_document(&root))
+                                    .await;
+                            }
+                        }
+                        Err(error) => {
+                            let message = format!("{error:#}");
+                            emit_error(&events, ErrorKind::General, message.clone(), "profile");
+                            failures.push(message);
+                        }
+                    }
+                    emit_dashboard(
+                        &events,
+                        snapshot(&pool, &db_path, config_files, scan_state.clone()).await,
+                    );
+                    let ok = failures.is_empty();
+                    let message = if ok {
+                        "Profile saved. The next scan uses it.".to_owned()
+                    } else {
+                        format!("Could not save. {}", failures.join(" "))
+                    };
+                    let _ = events.send(EngineEvent::ProfileSaved { ok, message });
+                }
+                Ok(Command::LoadResume) => {
+                    let root = kangaroo_core::profile::root();
+                    let profile = kangaroo_core::profile::load_profile(&root).ok().flatten();
+                    let text = kangaroo_core::profile::resume_text(&root, profile.as_ref());
+                    let _ = events.send(EngineEvent::Resume {
+                        text: Some(text).filter(|text| !text.starts_with("(resume")),
+                    });
                 }
                 Ok(Command::SaveSettings { settings }) => {
                     if let Some(pool) = &pool {
@@ -355,6 +417,9 @@ async fn snapshot(
         board_failing: 0,
         board_broken: 0,
         settings: serde_json::Value::Null,
+        profile: kangaroo_core::profile::load_profile(&kangaroo_core::profile::root())
+            .ok()
+            .flatten(),
         tiers: tier_options(),
     };
     if let Some(pool) = pool {
@@ -643,6 +708,130 @@ fn spawn_brief(
     });
 }
 
+/// Re-run the stored rows through the new search. A posting that no longer
+/// matches is retired, not deleted, so the history and any brief survive a
+/// change of mind. A row that survives takes its new tier, score and level tag.
+///
+/// The age is recomputed from the publish date when one is stored; otherwise the
+/// age written by the last scan is used, because the sources give nothing else.
+async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
+    use kangaroo_core::pipeline::normalize_and_filter;
+    let rows = match sqlx::query(
+        "SELECT id,source,ats,company,title,location,url,salary_raw,posted,age_days
+         FROM postings WHERE retired_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            eprintln!("[profile] could not read the table to re-filter it: {error}");
+            return;
+        }
+    };
+    let today = Utc::now().date_naive();
+    let posts: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let posted: Option<String> = row.get("posted");
+            let stored_age: Option<i64> = row.get("age_days");
+            let age = posted
+                .as_deref()
+                .and_then(|posted| age_from_posted(posted, today))
+                .or(stored_age);
+            json!({
+                "id": row.get::<String, _>("id"),
+                "source": row.get::<String, _>("source"),
+                "ats": row.get::<Option<String>, _>("ats"),
+                "company": row.get::<String, _>("company"),
+                "title": row.get::<String, _>("title"),
+                "location": row.get::<Option<String>, _>("location"),
+                "url": row.get::<Option<String>, _>("url"),
+                "salary": row.get::<Option<String>, _>("salary_raw"),
+                "posted": posted,
+                "age_days": age,
+            })
+        })
+        .collect();
+    let (kept, dropped) = normalize_and_filter(posts, filters);
+    let by_id: std::collections::HashMap<String, &Value> = kept
+        .iter()
+        .filter_map(|posting| {
+            let id = posting.get("id")?.as_str()?.to_owned();
+            Some((id, posting))
+        })
+        .collect();
+    let stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let Ok(mut tx) = pool.begin().await else {
+        return;
+    };
+    let mut retired = 0usize;
+    for row in &rows {
+        let id: String = row.get("id");
+        let Some(kept) = by_id.get(&id) else {
+            let _ = sqlx::query(
+                "UPDATE postings SET retired_at = ? WHERE id = ? AND retired_at IS NULL",
+            )
+            .bind(&stamp)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await;
+            retired += 1;
+            continue;
+        };
+        let tier = kept.get("tier").and_then(Value::as_str).map(str::to_owned);
+        let score = kept.get("score").and_then(Value::as_i64).unwrap_or(0);
+        let level_ii = kept
+            .get("level_ii")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let us_auth = kept
+            .get("requires_us_work_auth")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let below = kept
+            .get("below_comp_floor")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let age = kept.get("age_days").and_then(Value::as_i64);
+        let _ = sqlx::query(
+            "UPDATE postings SET tier = ?, score = ?, level_ii = ?,
+                requires_us_work_auth = ?, below_comp_floor = ?, age_days = ?
+             WHERE id = ?",
+        )
+        .bind(tier)
+        .bind(score)
+        .bind(level_ii as i64)
+        .bind(us_auth as i64)
+        .bind(below as i64)
+        .bind(age)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await;
+    }
+    let _ = tx.commit().await;
+    eprintln!(
+        "[profile] re-filtered {} postings: {} kept, {} retired, {} dropped by rule",
+        rows.len(),
+        by_id.len(),
+        retired,
+        dropped.values().sum::<usize>()
+    );
+}
+
+/// Days since a publish date, for a re-filter that must not trust an old age.
+fn age_from_posted(posted: &str, today: chrono::NaiveDate) -> Option<i64> {
+    let posted = posted.trim();
+    let date = chrono::NaiveDate::parse_from_str(posted, "%Y-%m-%d")
+        .ok()
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(posted)
+                .ok()
+                .map(|time| time.date_naive())
+        })?;
+    Some((today - date).num_days().max(0))
+}
+
 async fn apply(pool: &SqlitePool, posting_id: &str) {
     let Ok(Some(row)) = sqlx::query(
         "SELECT id,source,ats,company,title,location,url,posted,age_days,tier,score
@@ -693,37 +882,24 @@ async fn unapply(pool: &SqlitePool, posting_ids: &[String]) {
     }
     let _ = tx.commit().await;
 }
-/// The ranked location tiers from `filters.yaml`, in rank order. The window
+/// The ranked location tiers the scan will use, in rank order: the profile's
+/// own tiers when setup is done, else the hand-written filters file. The window
 /// labels and filters locations with this list, so it never offers a location
-/// the scan does not rank. A missing or broken file yields an empty list, and
+/// the scan does not rank. A missing or broken config yields an empty list, and
 /// the window then shows the posting's own location text.
 fn tier_options() -> Vec<TierOption> {
-    let root = std::env::var_os("KANGAROO_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
-    let Ok(text) = fs::read_to_string(root.join("data/config/filters.yaml")) else {
-        return Vec::new();
-    };
-    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
-        return Vec::new();
-    };
-    doc.get("location_tiers")
-        .and_then(serde_yaml::Value::as_sequence)
+    let root = kangaroo_core::profile::root();
+    kangaroo_core::profile::tier_options(&root)
         .into_iter()
-        .flatten()
-        .filter_map(|tier| {
-            let key = tier.get("name")?.as_str()?.to_owned();
-            let label = tier
-                .get("label")
-                .and_then(serde_yaml::Value::as_str)
-                .unwrap_or(&key)
-                .to_owned();
-            Some(TierOption { key, label })
-        })
+        .map(|(key, label)| TierOption { key, label })
         .collect()
 }
 fn read_config_files() -> usize {
-    fs::read_dir("data/config")
+    let profile = kangaroo_core::profile::load_profile(&kangaroo_core::profile::root())
+        .ok()
+        .flatten()
+        .is_some() as usize;
+    let configs = fs::read_dir("data/config")
         .map(|it| {
             it.flatten()
                 .filter(|e| {
@@ -734,7 +910,8 @@ fn read_config_files() -> usize {
                 .filter_map(|e| fs::read(e.path()).ok())
                 .count()
         })
-        .unwrap_or(0)
+        .unwrap_or(0);
+    configs + profile
 }
 fn acquire_scan_lock() -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
@@ -809,6 +986,18 @@ mod tests {
             .unwrap()
             .block_on(future)
     }
+    /// The next save acknowledgement, skipping the dashboard that is emitted
+    /// alongside it. Panics on timeout.
+    fn next_profile_saved(rx: &flume::Receiver<EngineEvent>) -> (bool, String) {
+        loop {
+            if let EngineEvent::ProfileSaved { ok, message } =
+                rx.recv_timeout(StdDuration::from_secs(5)).unwrap()
+            {
+                return (ok, message);
+            }
+        }
+    }
+
     /// The next dashboard event, skipping the others. Panics on timeout.
     fn next_dashboard(rx: &flume::Receiver<EngineEvent>) -> DashboardSnapshot {
         loop {
@@ -1178,6 +1367,105 @@ mod tests {
     /// The drawer asks for one posting and gets its cached text and, when one
     /// exists, the brief's payload. A posting with neither still answers, so the
     /// panel can say so instead of spinning.
+    /// Points `KANGAROO_ROOT` at a temporary workspace for one test, and puts
+    /// the old value back on drop, so a panic cannot leak it to other tests.
+    struct RootGuard(Option<std::ffi::OsString>);
+
+    impl RootGuard {
+        fn set(path: &std::path::Path) -> Self {
+            let old = std::env::var_os("KANGAROO_ROOT");
+            // SAFETY: every test that reads the root holds SCAN_TEST_LOCK.
+            unsafe { std::env::set_var("KANGAROO_ROOT", path) };
+            Self(old)
+        }
+    }
+
+    impl Drop for RootGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                // SAFETY: as above; the lock is held for the whole test.
+                Some(value) => unsafe { std::env::set_var("KANGAROO_ROOT", value) },
+                None => unsafe { std::env::remove_var("KANGAROO_ROOT") },
+            }
+        }
+    }
+
+    /// A profile save must reach the rows already in the table: a Toronto
+    /// posting that no longer ranks is retired, and the dashboard reflects it
+    /// without waiting for the next scan.
+    #[test]
+    fn saving_a_profile_refilters_the_stored_rows() {
+        let _serial = SCAN_TEST_LOCK.lock().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("kangaroo-profile-engine-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/config")).unwrap();
+        let _root = RootGuard::set(&root);
+
+        let path = temp_path("profile-refilter");
+        remove_database(&path);
+        seed_posting(&path, "aaaaaaaaaaaaaaaa", "Home Co", "Software Engineer");
+        block_on(async {
+            let pool = open_database(&path).await.unwrap();
+            sqlx::query(
+                "INSERT INTO postings(id,source,company,title,location,url,posted,age_days,first_seen_at,last_seen_at)
+                 VALUES('bbbbbbbbbbbbbbbb','jobbank','Away Co','Software Engineer','Toronto, ON','https://example.com/b','2026-11-18',1,'2026-11-18T00:00:00Z','2026-11-18T00:00:00Z')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        });
+
+        let handle = Engine::spawn(path.clone()).unwrap();
+        let rx = handle.events.clone();
+        let _ = next_dashboard(&rx);
+
+        let mut profile = Profile::default();
+        profile.candidate.name = "Test User".into();
+        profile.targets.titles = vec!["software engineer".into()];
+        profile.places.metros = vec![kangaroo_core::places::metro("vancouver").unwrap().place()];
+        handle
+            .commands
+            .send(Command::SaveProfile {
+                profile: Box::new(profile),
+                resume_text: None,
+            })
+            .unwrap();
+        let saved = next_dashboard(&rx);
+        let (ok, message) = next_profile_saved(&rx);
+        assert!(
+            ok,
+            "a successful write must be acknowledged as such: {message}"
+        );
+        assert_eq!(message, "Profile saved. The next scan uses it.");
+        assert!(
+            saved
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.onboarding.completed_at.is_some())
+        );
+        assert_eq!(
+            saved.tiers.first().map(|tier| tier.key.as_str()),
+            Some("vancouver")
+        );
+        let ids: Vec<&str> = saved.open.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["aaaaaaaaaaaaaaaa"]);
+        handle.shutdown().unwrap();
+        remove_database(&path);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_publish_date_recomputes_the_age() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        assert_eq!(age_from_posted("2026-11-18", today), Some(2));
+        assert_eq!(age_from_posted("2026-11-18T15:00:00Z", today), Some(2));
+        assert_eq!(age_from_posted("yesterday", today), None);
+        // A future date never produces a negative age.
+        assert_eq!(age_from_posted("2026-11-25", today), Some(0));
+    }
+
     #[test]
     fn posting_detail_carries_the_text_and_the_brief() {
         let _serial = SCAN_TEST_LOCK.lock().unwrap();

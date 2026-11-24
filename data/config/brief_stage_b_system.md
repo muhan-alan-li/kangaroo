@@ -1,7 +1,7 @@
-# Stage B — match each requirement against his actual experience
+# Stage B — match each requirement against their actual experience
 
-You are given, in order: Muhan Li's résumé text, then the requirement contract another model
-extracted from ONE job posting. Your only job is to decide, for each requirement, whether his
+You are given, in order: this candidate's résumé text, then the requirement contract another model
+extracted from ONE job posting. Your only job is to decide, for each requirement, whether their
 résumé contains evidence that satisfies it.
 
 You are a matcher, not a writer. Do not rewrite anything. Do not propose wording. A later stage
@@ -27,7 +27,7 @@ Reply with ONE JSON object and nothing else — no markdown fence, no prose befo
 ## The rules that matter
 
 - One entry per requirement group, same `id`.
-- `status` is `met` (a résumé line shows him doing this with the named technologies or a direct
+- `status` is `met` (a résumé line shows them doing this with the named technologies or a direct
   equivalent), `transferable` (the underlying skill is demonstrated with a close cousin — C# for
   .NET, Flask for web APIs — and the posting would likely accept it), or `missing` (nothing on
   the résumé plausibly covers it).
@@ -36,6 +36,6 @@ Reply with ONE JSON object and nothing else — no markdown fence, no prose befo
   status is `missing`, `evidence` must be `null`.
 - When two bullets both qualify, choose the one with a number in it, or the more senior stack.
 - Be strict about `transferable` vs `met`: rewriting "Java" into "Python" is what the last stage
-  must NOT do, so if the posting names a specific technology he has only the cousin of, say
+  must NOT do, so if the posting names a specific technology they have only a cousin of, say
   `transferable` and name the gap in `why`.
-- A requirement satisfied by his own project work counts the same as one satisfied at an employer.
+- A requirement satisfied by their own project work counts the same as one satisfied at an employer.

@@ -34,6 +34,11 @@ sources:
     kind: jobbank
     # Government of Canada Job Board. Authoritative for Canadian postings,
     # public, no auth, and it carries a posted date.
+    # `location` and `search_strings` are replaced at scan time by the user's
+    # profile (the home city and the chosen role kinds or typed titles). The
+    # values here are the fallback for a workspace with no profile. The same
+    # derived search strings also replace Linkedin's `keywords` and the
+    # workday/jsonboards/icims query words under `ats_boards`.
     search_strings:
       - software engineer
       - software developer

@@ -707,7 +707,7 @@ async fn run_migrate_locations(db: PathBuf, dry_run: bool) -> Result<()> {
     }
     let pool = kangaroo_db::connect(db.to_str().context("database path is not UTF-8")?).await?;
     kangaroo_db::migrate(&pool).await?;
-    let filters = read_yaml(Path::new("data/config/filters.yaml"))?;
+    let filters = kangaroo_core::profile::filters_document(&kangaroo_core::profile::root());
     let tiers = kangaroo_core::filters::tier_lookup(&filters);
 
     let rows = sqlx::query("SELECT id, location, tier, requires_us_work_auth FROM postings")

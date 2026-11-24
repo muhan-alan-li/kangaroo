@@ -192,7 +192,7 @@ The app reads the files at startup and on a `RefreshConfig` command.
 | File | Purpose |
 |---|---|
 | `data/config/sources.yaml` | Source registry and network settings. |
-| `data/config/filters.yaml` | Title rules, level rules, location tiers, age window, and salary floor. |
+| `data/config/filters.yaml` | Fallback title rules, level rules, location tiers, age window, and salary floor. A profile replaces it. |
 | `data/config/ats_boards.yaml` | Greenhouse, Ashby, and Lever boards. |
 | `data/config/workday_boards.yaml` | Workday boards. |
 | `data/config/json_boards.yaml` | Workable, SmartRecruiters, Rippling, BambooHR, Recruitee, Breezy, and Teamtailor boards. |
@@ -204,9 +204,11 @@ The app reads the files at startup and on a `RefreshConfig` command.
 
 The app reads candidate data from these files:
 
-- `data/candidate/candidate_profile.yaml`
-- `data/candidate/resume-text.md`
-- `data/candidate/resume/*.pdf`
+- `data/profile/profile.yaml`
+- `data/profile/resume.md`
+
+The old `data/candidate/` files are read only as a fallback, for a workspace whose profile
+does not name them.
 
 The app must not write secrets to a YAML file. The app stores the model key in Keychain.
 
@@ -547,7 +549,9 @@ The app has these views:
 - **Detail drawer.** Summary, Resume, and Contact tabs.
 - **Health.** Source time, source counts, and board health.
 - **Settings.** Model key, sources, schedule, and data directory.
-- **Onboarding.** Resume import and profile form. This view comes later.
+- **Onboarding.** A five-step wizard on first run: You, Roles, Places, Pay &
+  eligibility, Review. It writes `data/profile/profile.yaml`, which the scan reads instead of
+  the hand-written filter file. After setup the same fields are the Profile page.
 
 ### 12.2 Table
 
@@ -698,8 +702,9 @@ The validator drops an edit when the `before` text is not in the resume.
 Work:
 
 1. Add the PDF import.
-2. Add the profile form.
-3. Make the filters and the sources from the profile.
+2. ~~Add the profile form.~~ Done: the wizard and the Profile page share one form.
+3. ~~Make the filters and the sources from the profile.~~ Done: `Profile::to_filters` and
+   `sources_document`.
 4. Add the scheduler and the login item.
 5. Build the app bundle.
 6. Ad-hoc sign the app.

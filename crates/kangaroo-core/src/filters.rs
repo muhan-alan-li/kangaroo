@@ -194,6 +194,11 @@ pub fn location_matches(location: Option<&str>, f: &Value) -> (bool, String, Opt
     if loc.is_empty() {
         return (false, "unknown".into(), None);
     }
+    // A candidate who declared relocation accepts any real location. Remote
+    // strings are still handled by the remote rules below.
+    if get(f, "accept_any_location").and_then(Value::as_bool) == Some(true) {
+        return (true, "local".into(), None);
+    }
     let low = loc.to_lowercase();
     let (ca, us) = region_signals(loc);
     let wrong = us && !ca;

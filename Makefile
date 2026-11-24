@@ -2,6 +2,7 @@
 #
 #   make                 list the targets
 #   make run             build and launch the Rust app
+#   make dev             watch app sources and rebuild/relaunch on changes
 #   make check           format, lint and test everything
 #
 # This branch builds the Rust app: the engine, the menubar server and the GPUI dashboard.
@@ -18,7 +19,7 @@ APP          := target/debug/kangaroo-app
 SERVER       := target/debug/kangaroo-server
 
 .DEFAULT_GOAL := help
-.PHONY: help run run-server build app icons test fmt fmt-check clippy check import db reset-db clean-rust clean
+.PHONY: help run dev run-server build app icons test fmt fmt-check clippy check import db reset-db clean-rust clean
 
 help: ## List the targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -28,6 +29,9 @@ help: ## List the targets
 
 run: build ## Build and launch the desktop app (it starts the server if needed)
 	$(APP)
+
+dev: ## Watch app sources and rebuild/relaunch on changes (requires cargo-watch)
+	cargo watch -w crates/kangaroo-app/src -x 'run -p kangaroo-app'
 
 run-server: build ## Run the menu-bar server in the foreground
 	$(SERVER)

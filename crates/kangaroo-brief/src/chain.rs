@@ -20,8 +20,10 @@ pub async fn generate(pool: &SqlitePool, root: &Path, posting_id: &str) -> Value
         return payload;
     };
     let (text, description_source) = description(pool, posting_id).await;
-    let resume: String = std::fs::read_to_string(root.join("data/candidate/resume-text.md"))
-        .unwrap_or_else(|_| "(resume text is unavailable)".into());
+    // The profile names the resume path; the loader falls back to the app's
+    // default file and then to the legacy workspace file.
+    let profile = kangaroo_core::profile::load_profile(root).ok().flatten();
+    let resume = kangaroo_core::profile::resume_text(root, profile.as_ref());
     let _ = mark_running(pool, posting_id).await;
 
     let requirements = match stages::requirements(root, &row, &text).await {

@@ -13,21 +13,34 @@ fn truth(p: &Value, k: &str) -> bool {
     p.get(k)
         .is_some_and(|v| !v.is_null() && v != false && v != "" && v != 0)
 }
-pub fn score(p: &Value, _filters: &Yaml) -> i64 {
+/// The words that mark a title as entry level. A profile states its own list,
+/// because a mid-level or senior target should not reward "new grad" wording.
+/// The default keeps the hand-written filters file behaving as before.
+const ENTRY_WORDS: &[&str] = &[
+    "new grad",
+    "graduate",
+    "entry level",
+    "junior",
+    "jr.",
+    "i ",
+    " 1",
+];
+
+pub fn score(p: &Value, filters: &Yaml) -> i64 {
     let mut s = 0;
     let title = field(p, "title").unwrap_or("").to_lowercase();
-    if [
-        "new grad",
-        "graduate",
-        "entry level",
-        "junior",
-        "jr.",
-        "i ",
-        " 1",
-    ]
-    .iter()
-    .any(|x| title.contains(x))
-    {
+    let bonus: Vec<String> = filters
+        .get("seniority_bonus")
+        .and_then(Yaml::as_sequence)
+        .map(|words| {
+            words
+                .iter()
+                .filter_map(Yaml::as_str)
+                .map(|word| word.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_else(|| ENTRY_WORDS.iter().map(|word| (*word).to_owned()).collect());
+    if bonus.iter().any(|word| title.contains(word)) {
         s += 25
     }
     if truth(p, "ats") {

@@ -4,6 +4,7 @@
 use crate::EngineEvent;
 use crate::boardstate;
 use chrono::{Duration, NaiveDate, SecondsFormat, Utc};
+use kangaroo_core::locations::{self, Confidence};
 use kangaroo_core::pipeline::{normalize_and_filter, sort_key, tier_counts};
 use kangaroo_core::posting::collapse_requisitions;
 use kangaroo_scan::ScanContext;
@@ -69,8 +70,11 @@ pub async fn run(
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
     let config = root.join("data").join("config");
-    let filters = read_yaml(&config.join("filters.yaml")).unwrap_or(Yaml::Null);
-    let sources_doc = read_yaml(&config.join("sources.yaml")).unwrap_or(Yaml::Null);
+    // The profile is the source of truth once setup is done. The loaders fall
+    // back to the hand-written files, so a workspace without a profile scans
+    // exactly as it did before.
+    let filters = kangaroo_core::profile::filters_document(&root);
+    let sources_doc = kangaroo_core::profile::sources_document(&root);
     let http = kangaroo_scan::HttpClient::from_sources_file(&config.join("sources.yaml"))?;
     let mut ctx = ScanContext::with_root(http, &root);
     let max_cache_hours = sources_doc
@@ -335,14 +339,29 @@ pub async fn run(
             .cloned()
             .unwrap_or(json!([]))
             .to_string();
+        // Ingestion resolves the raw location once. Filtering reads these
+        // fields later instead of re-parsing the string on every scan.
+        let normalized = locations::normalize(
+            posting
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let confidence = match normalized.confidence {
+            Confidence::City => "city",
+            Confidence::Region => "region",
+            Confidence::Remote => "remote",
+            Confidence::Unknown => "unknown",
+        };
 
         sqlx::query(
             "INSERT INTO postings (id, source, ats, raw_id, company, title, location, url, salary_raw,
                 salary_annual_min, salary_annual_max, salary_estimated, below_comp_floor, posted,
                 posted_derived, age_days, scanned_at, tier, score, level_ii, requires_us_work_auth,
                 keywords_json, skills_have_json, skills_gap_json, emails_json, verified_emails_json,
-                has_text, first_seen_at, last_seen_at, expires_on, retired_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                has_text, first_seen_at, last_seen_at, expires_on, retired_at,
+                norm_city, norm_region, norm_country, norm_lat, norm_lon, norm_remote, norm_confidence)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET
                 source=excluded.source, ats=excluded.ats, raw_id=excluded.raw_id,
                 company=excluded.company, title=excluded.title, location=excluded.location,
@@ -361,7 +380,11 @@ pub async fn run(
                 emails_json=CASE WHEN excluded.has_text=1 THEN excluded.emails_json ELSE postings.emails_json END,
                 verified_emails_json=CASE WHEN excluded.has_text=1 THEN excluded.verified_emails_json ELSE postings.verified_emails_json END,
                 last_seen_at=excluded.last_seen_at, expires_on=excluded.expires_on,
-                retired_at=NULL",
+                retired_at=NULL,
+                norm_city=excluded.norm_city, norm_region=excluded.norm_region,
+                norm_country=excluded.norm_country, norm_lat=excluded.norm_lat,
+                norm_lon=excluded.norm_lon, norm_remote=excluded.norm_remote,
+                norm_confidence=excluded.norm_confidence",
         )
         .bind(id)
         .bind(source)
@@ -394,6 +417,13 @@ pub async fn run(
         .bind(&now_text)
         .bind(expires.format("%Y-%m-%d").to_string())
         .bind(Option::<String>::None)
+        .bind(normalized.city)
+        .bind(normalized.region)
+        .bind(normalized.country)
+        .bind(normalized.coords.map(|c| c.lat))
+        .bind(normalized.coords.map(|c| c.lon))
+        .bind(normalized.remote as i64)
+        .bind(confidence)
         .execute(&mut *tx)
         .await?;
 

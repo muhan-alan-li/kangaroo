@@ -223,6 +223,105 @@ const SKILL_VOCAB: &[(&str, &[&str])] = &[
         "Data modelling",
         &[r"data model", r"schema design", r"entity resolution"],
     ),
+    // Laboratory and life-science work. Without these, a biology resume shows
+    // every posting keyword as a gap because the vocab knew only software.
+    (
+        "Microscopy",
+        &[
+            r"microscop(?:y|e|ic)",
+            r"\bconfocal\b",
+            r"\bstereomicroscope\b",
+        ],
+    ),
+    (
+        "Cell culture",
+        &[
+            r"cell cultur\w*",
+            r"tissue cultur\w*",
+            r"\bcell line\b",
+            r"\bpassaging\b",
+        ],
+    ),
+    (
+        "Assays",
+        &[
+            r"\bassay\w*",
+            r"\belisa\b",
+            r"\bpcr\b",
+            r"\bqpcr\b",
+            r"\bwestern blot\b",
+            r"flow cytometry",
+        ],
+    ),
+    (
+        "Microbiology",
+        &[
+            r"microbiol\w*",
+            r"\bbacteri\w*",
+            r"\bculture\w* (?:of|on) (?:bacteri|fungi)",
+        ],
+    ),
+    (
+        "Histology",
+        &[
+            r"histolog\w*",
+            r"\bhistopath\w*",
+            r"\bstain(?:ing|ed)?\b",
+            r"\bmicrotom\w*",
+        ],
+    ),
+    (
+        "Molecular biology",
+        &[
+            r"molecular biolog\w*",
+            r"\bdna\b",
+            r"\brna\b",
+            r"\bgel electrophoresis\b",
+            r"\bsequenc\w*",
+        ],
+    ),
+    (
+        "Animal handling",
+        &[
+            r"animal handl\w*",
+            r"\banimal car\w*",
+            r"\banimal welfare\b",
+            r"\bvet(?:erinary)?\b",
+            r"\bveterinarian\b",
+            r"\bwildlife\b",
+            r"\bzoo(?:logical)?\b",
+        ],
+    ),
+    (
+        "Research methods",
+        &[
+            r"research method\w*",
+            r"\bdata collection\b",
+            r"\bexperiment(?:al|ation)?\b",
+            r"\bfieldwork\b",
+            r"\bstudy design\b",
+        ],
+    ),
+    (
+        "Laboratory safety",
+        &[
+            r"lab(?:oratory)? safety",
+            r"\bbiosafety\b",
+            r"\bwhmis\b",
+            r"\bppe\b",
+            r"\bglp\b",
+            r"\bgmp\b",
+        ],
+    ),
+    (
+        "Scientific documentation",
+        &[
+            r"\blab notebook\b",
+            r"\bsop\b",
+            r"standard operating procedure",
+            r"scientific report",
+        ],
+    ),
 ];
 
 fn compiled() -> &'static Vec<(&'static str, Regex)> {
@@ -241,7 +340,21 @@ fn compiled() -> &'static Vec<(&'static str, Regex)> {
 /// The skills the candidate's profile claims, lowercased. A missing profile
 /// yields an empty set: every keyword becomes a gap, which is noisy but never
 /// wrong about what the resume says.
+///
+/// The app's own profile wins. The old workspace file is read as a fallback so a
+/// database and briefs from before onboarding still score the same way.
 pub fn profile_skills(root: &Path) -> HashSet<String> {
+    if let Ok(Some(profile)) = crate::profile::load_profile(root) {
+        let mut claimed = profile.skills_lower();
+        for title in &profile.targets.titles {
+            claimed.insert(title.trim().to_lowercase());
+        }
+        return claimed;
+    }
+    legacy_profile_skills(root)
+}
+
+fn legacy_profile_skills(root: &Path) -> HashSet<String> {
     let path = root.join("data/candidate/candidate_profile.yaml");
     let Ok(text) = std::fs::read_to_string(path) else {
         return HashSet::new();
