@@ -9,6 +9,7 @@ mod brand;
 mod client;
 mod detail;
 mod resume_file;
+mod settings;
 mod setup;
 mod table;
 mod theme;
@@ -40,6 +41,7 @@ use kangaroo_protocol::{
     ScanState, Settings, TierOption,
 };
 use serde_json::json;
+use settings::{ProviderSave, SettingsView, Shortcuts};
 use setup::{CityChoice, ProfileForm, SetupStep};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -52,6 +54,7 @@ gpui::actions!(
         ScanNow,
         OpenSettings,
         QuitApp,
+        CloseSettings,
         CloseDetail,
         FocusSearch,
         SetupNext,
@@ -113,7 +116,6 @@ impl Stage {
 /// pipeline stages, renamed for the navigation (Open is "Postings").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
-    Settings,
     Profile,
     Health,
     Postings,
@@ -124,7 +126,6 @@ enum Section {
 impl Section {
     fn id(self) -> &'static str {
         match self {
-            Section::Settings => "nav-settings",
             Section::Profile => "nav-profile",
             Section::Health => "nav-health",
             Section::Postings => "nav-postings",
@@ -135,7 +136,6 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Section::Settings => "Settings",
             Section::Profile => "Profile",
             Section::Health => "Health",
             Section::Postings => "Postings",
@@ -144,13 +144,13 @@ impl Section {
         }
     }
 
-    /// The pipeline stage this section shows, or `None` for Settings/Health.
+    /// The pipeline stage this section shows, or `None` for system pages.
     fn stage(self) -> Option<Stage> {
         match self {
             Section::Postings => Some(Stage::Open),
             Section::Shortlist => Some(Stage::Shortlisted),
             Section::Applied => Some(Stage::Applied),
-            Section::Settings | Section::Profile | Section::Health => None,
+            Section::Profile | Section::Health => None,
         }
     }
 }
@@ -205,7 +205,8 @@ pub struct AppView {
     tint_from_flag: bool,
     /// The settings as the server has them, so a save writes back every key
     /// rather than only the one this window changed.
-    settings: serde_json::Value,
+    shortcuts: Shortcuts,
+    provider_save: ProviderSave,
     /// The setup fields. One form serves the first-run wizard and the Profile
     /// page, so the two cannot drift apart.
     form: ProfileForm,
@@ -286,7 +287,8 @@ impl AppView {
             open_first,
             tint,
             tint_from_flag,
-            settings: serde_json::Value::Null,
+            shortcuts: Shortcuts::default(),
+            provider_save: ProviderSave::Idle,
             form,
             profile_scroll: ScrollHandle::new(),
             profile_collapsed: HashSet::new(),
@@ -840,18 +842,23 @@ impl AppView {
         self.tint = tint;
         self.tint_from_flag = true;
         crate::theme::apply(cx, tint);
-        let mut values = if self.settings.is_object() {
-            self.settings.clone()
-        } else {
-            json!({})
-        };
-        values["tint"] = json!(tint.name().to_lowercase());
-        self.settings = values.clone();
+        self.save_preferences(json!({"tint": tint.name().to_lowercase()}));
+        self.sync_table(cx);
+        cx.notify();
+    }
+
+    fn save_preferences(&self, values: serde_json::Value) {
         let _ = self.commands.send(Command::SaveSettings {
             settings: Settings { values },
         });
-        self.sync_table(cx);
-        cx.notify();
+    }
+
+    fn apply_shortcuts(&mut self, shortcuts: Shortcuts, cx: &mut Context<Self>) {
+        if self.shortcuts != shortcuts {
+            shortcuts.install(Some(&self.shortcuts), cx);
+            self.shortcuts = shortcuts;
+            cx.notify();
+        }
     }
 
     /// The scan state as one quiet line: a status dot and a few words. The
@@ -958,7 +965,6 @@ impl AppView {
             .child(self.nav_label("System", cx))
             .child(self.nav_item(Section::Health, IconName::Network, None, cx))
             .child(self.nav_item(Section::Profile, IconName::User, None, cx))
-            .child(self.nav_item(Section::Settings, IconName::Settings, None, cx))
             .child(div().flex_1())
             .child(
                 h_flex()
@@ -2171,164 +2177,6 @@ impl AppView {
             )
             .into_any_element()
     }
-
-    /// The settings view: still a placeholder until the real form exists.
-    /// The Settings page: the appearance, the model key, the paths, and the
-    /// shortcuts this window answers to.
-    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let enabled = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.briefs_enabled)
-            .unwrap_or(false);
-        let (success, warning, muted) = (
-            cx.theme().success,
-            cx.theme().warning,
-            cx.theme().muted_foreground,
-        );
-        let active = self.tint;
-        // Two choices, drawn as one control: the current tint is filled, the
-        // other is an outline that names what pressing it would do.
-        let choice = |tint: Tint, label: &'static str, cx: &mut Context<Self>| {
-            let button = Button::new(match tint {
-                Tint::Light => "appearance-light",
-                Tint::Dark => "appearance-dark",
-            })
-            .small()
-            .icon(
-                Icon::new(match tint {
-                    Tint::Light => IconName::Sun,
-                    Tint::Dark => IconName::Moon,
-                })
-                .with_size(tokens::icon(cx, 13.)),
-            )
-            .label(label);
-            let button = if tint == active {
-                button.primary()
-            } else {
-                button.outline()
-            };
-            button
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tint(tint, cx)))
-                .into_any_element()
-        };
-        let key_rows = vec![
-            h_flex()
-                .items_center()
-                .gap_2()
-                .child(widgets::chip(
-                    if enabled { "on" } else { "off" },
-                    if enabled { success } else { warning },
-                ))
-                .child(
-                    div()
-                        .text_size(tokens::type_size::body())
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(if enabled {
-                            "A model key is present, so briefs can run."
-                        } else {
-                            "Set DEEPSEEK_API_KEY, or store the key in the Keychain as \
-                             com.muhanli.kangaroo.deepseek."
-                        }),
-                )
-                .into_any_element(),
-        ];
-        let database = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.database_path.clone())
-            .unwrap_or_else(|| "starting…".into());
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .child(self.render_page_header(
-                "Settings",
-                "Appearance, model key, paths and keyboard shortcuts".into(),
-                None,
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .gap_3()
-                    .child(widgets::card(&*cx).child(widgets::stat_card(
-                        "Appearance",
-                        vec![
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(choice(Tint::Light, "Light", cx))
-                                    .child(choice(Tint::Dark, "Dark", cx))
-                                    .into_any_element(),
-                                div()
-                                    .text_size(tokens::type_size::caption())
-                                    .text_color(muted)
-                                    .whitespace_normal()
-                                    .child("The choice is saved and used at the next launch.")
-                                    .into_any_element(),
-                            ],
-                        &*cx,
-                    )))
-                    .child(widgets::card(&*cx).child(widgets::stat_card("Briefs", key_rows, &*cx))),
-            )
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .gap_3()
-                    .child(widgets::card(&*cx).child(widgets::stat_card(
-                        "Data",
-                        vec![
-                            widgets::fact_row("Database", database, &*cx),
-                            widgets::fact_row(
-                                "Socket",
-                                "data/state/kangaroo.sock".to_string(),
-                                &*cx,
-                            ),
-                        ],
-                        &*cx,
-                    )))
-                    .child(
-                        widgets::card(&*cx).child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(tokens::rem(220.))
-                                .gap_1p5()
-                                .p_3()
-                                .child(widgets::section_label("Shortcuts", &*cx))
-                                .children(
-                                    [
-                                        ("Scan now", "⌘R"),
-                                        ("Filter", "⌘F"),
-                                        ("Settings", "⌘,"),
-                                        ("Close the drawer", "Esc"),
-                                        ("Quit", "⌘Q"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(label, keys)| {
-                                        h_flex()
-                                            .justify_between()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(tokens::type_size::body())
-                                                    .child(label),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(tokens::type_size::caption())
-                                                    .text_color(muted)
-                                                    .child(keys),
-                                            )
-                                            .into_any_element()
-                                    }),
-                                ),
-                        ),
-                    ),
-            )
-            .into_any_element()
-    }
 }
 
 fn plural(count: usize) -> &'static str {
@@ -2622,23 +2470,21 @@ impl Render for AppView {
         }
         let sidebar = self.render_sidebar(cx);
         let body = match self.section {
-            Section::Settings => self.render_settings(cx),
             Section::Profile => self.render_profile(window, cx),
             Section::Health => self.render_health(cx),
             Section::Postings | Section::Shortlist | Section::Applied => self.render_postings(cx),
         };
+        if window.focused(cx).is_none() {
+            self.focus_handle.focus(window, cx);
+        }
         h_flex()
+            .key_context("Dashboard")
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ScanNow, _, _| {
                 let _ = this.commands.send(Command::Scan {
                     mode: ScanMode::Quick,
                 });
             }))
-            .on_action(
-                cx.listener(|this, _: &OpenSettings, _, cx| {
-                    this.set_section(Section::Settings, cx)
-                }),
-            )
-            .on_action(cx.listener(|_, _: &QuitApp, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &CloseDetail, _, cx| this.close_detail(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let search = this.search.clone();
@@ -2686,9 +2532,8 @@ fn main() {
         .nth(1)
         .and_then(|index| index.parse::<usize>().ok())
         .and_then(|index| SetupStep::ALL.get(index).copied());
-    let start_section = if std::env::args().any(|arg| arg == "--settings") {
-        Some(Section::Settings)
-    } else if std::env::args().any(|arg| arg == "--health") {
+    let start_settings = std::env::args().any(|arg| arg == "--settings");
+    let start_section = if std::env::args().any(|arg| arg == "--health") {
         Some(Section::Health)
     } else if std::env::args().any(|arg| arg == "--profile") {
         Some(Section::Profile)
@@ -2709,14 +2554,15 @@ fn main() {
     application()
         .with_assets(gpui_kit_assets::Assets)
         .run(move |cx| {
+            cx.set_activation_policy(gpui::ActivationPolicy::Regular);
+            cx.on_action(|_: &QuitApp, cx| cx.quit());
             brand::install_dock_icon();
             gpui_component::init(cx);
             theme::apply(cx, tint);
             cx.bind_keys([
-                KeyBinding::new("cmd-r", ScanNow, None),
-                KeyBinding::new("cmd-f", FocusSearch, None),
                 KeyBinding::new("cmd-,", OpenSettings, None),
                 KeyBinding::new("cmd-q", QuitApp, None),
+                KeyBinding::new("cmd-w", CloseSettings, Some("Settings")),
                 KeyBinding::new("escape", CloseDetail, None),
                 // Scoped to the wizard. A focused input consumes cmd-return
                 // itself, so those presses are forwarded from its event stream;
@@ -2724,6 +2570,12 @@ fn main() {
                 KeyBinding::new("cmd-enter", SetupNext, Some("Setup")),
                 KeyBinding::new("cmd-shift-enter", SetupFinish, Some("Setup")),
             ]);
+            Shortcuts::default().install(None, cx);
+            cx.set_menus([gpui::Menu::new("Kangaroo").items([
+                gpui::MenuItem::action("Settings…", OpenSettings),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::action("Quit Kangaroo", QuitApp),
+            ])]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(size(px(1240.), px(780.)), cx)),
                 window_min_size: Some(size(px(900.), px(560.))),
@@ -2779,6 +2631,35 @@ fn main() {
                     }
                 });
             }
+            let dashboard = view_handle.lock().unwrap().clone().unwrap();
+            let settings_window = std::cell::Cell::new(None::<AnyWindowHandle>);
+            let open_settings = move |cx: &mut App| {
+                if let Some(handle) = settings_window.get()
+                    && handle
+                        .update(cx, |_, window, _| window.activate_window())
+                        .is_ok()
+                {
+                    return;
+                }
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::centered(size(px(540.), px(455.)), cx)),
+                    window_min_size: Some(size(px(440.), px(360.))),
+                    ..Default::default()
+                };
+                let dashboard = dashboard.clone();
+                match cx.open_window(options, move |window, cx| {
+                    window.set_window_title("Kangaroo Settings");
+                    let view = cx.new(|cx| SettingsView::new(dashboard, window, cx));
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                }) {
+                    Ok(handle) => settings_window.set(Some(handle.into())),
+                    Err(error) => eprintln!("could not open Settings: {error:#}"),
+                }
+            };
+            if start_settings {
+                open_settings(cx);
+            }
+            cx.on_action(move |_: &OpenSettings, cx| open_settings(cx));
             let event_view = view_handle.clone();
             let event_window = _window;
             cx.spawn(move |cx: &mut gpui::AsyncApp| {
@@ -2811,7 +2692,7 @@ fn main() {
                                     EngineEvent::Dashboard(snapshot) => {
                                         let stored = snapshot.settings.clone();
                                         view.apply_stored_tint(&stored, cx);
-                                        view.settings = stored;
+                                        view.apply_shortcuts(Shortcuts::from_settings(&stored), cx);
                                         if view.open_first
                                             && let Some(first) = snapshot.open.first()
                                         {
@@ -2845,6 +2726,13 @@ fn main() {
                                     EngineEvent::ScanStatus(state) => {
                                         view.scan_state = Some(state);
                                         view.note = None;
+                                    }
+                                    EngineEvent::DeepSeekKeySaved { ok } => {
+                                        view.provider_save = if ok {
+                                            ProviderSave::Saved
+                                        } else {
+                                            ProviderSave::Failed
+                                        };
                                     }
                                     EngineEvent::Error { message, .. } => {
                                         view.last_error = Some(message);
