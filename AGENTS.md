@@ -9,9 +9,10 @@ The full procedure is in the `job-application-run` skill.
 The app is read-only about applications. It marks a posting applied. It never fills a form,
 submits, signs in, or sends mail. The candidate applies from the posting's own link.
 
-**This branch is `rust-app`.** It adds a native macOS app under `crates/`. Read `REPORT.md`
-for its state. The Python server, the Preact client, the container and the systemd units live
-under `archive/`; they are out of the build here and still run production on `main`.
+**This branch is `rust-app`.** The macOS desktop app is SwiftUI under `macos/`, with a Rust backend
+under `crates/`. Read `REPORT.md`
+for its state. The production Python server, Preact client, container and systemd units live
+on `main`.
 
 ## Layout
 
@@ -21,18 +22,18 @@ under `archive/`; they are out of the build here and still run production on `ma
 | `data/config/` | `sources.yaml`, `filters.yaml` (fallback only), `ats_boards.yaml`, `workday_boards.yaml`, `json_boards.yaml`, `icims_boards.yaml`, `workday_tombstones.yaml`, `source_candidates.md`, and the prompt templates |
 | `data/profile/` | Gitignored. The user's search: `profile.yaml` (candidate, targets, places, comp, eligibility) and `resume.md`. Written by setup, read on every scan |
 | `data/state/` | Gitignored. The Rust app keeps `kangaroo.db` (postings, the `seen` ledger, runs, descriptions, board health, briefs), `.scan.lock`, and the archived Python files: `last_scan.json`, `portal_feed.jsonl`, `descriptions.json`, `seen.jsonl`, `board_health.json`, `workday_sweep.json`, `sg_boards.json`, `applied.json`, `briefs/`, `scan.log`, `retry.log` |
-| `archive/` | The Python workspace, kept for reference: `server/` (API, scan, brief, jobs, tests), `client/` (Preact dashboard), `docker/` (scan and retry image), `systemd/` (the two user timers). Nothing on this branch reads it |
-| `crates/` | The Rust app: `kangaroo-core`, `kangaroo-db`, `kangaroo-protocol`, `kangaroo-scan`, `kangaroo-engine`, `kangaroo-brief`, `kangaroo-cli`, `kangaroo-server` (the menu-bar agent that owns the engine and SQLite), `kangaroo-app` (the GPUI client) |
+| `macos/` | SwiftUI desktop client, socket transport, bundled catalogs and app packaging |
+| `crates/` | The Rust backend and legacy GPUI reference: `kangaroo-core`, `kangaroo-db`, `kangaroo-protocol`, `kangaroo-scan`, `kangaroo-engine`, `kangaroo-brief`, `kangaroo-cli`, `kangaroo-server` (the menu-bar agent that owns the engine and SQLite), `kangaroo-app` (the GPUI client) |
 | `assets/` | The kangaroo mark: `make-icons.py` draws it, and the two PNGs are the menu-bar glyph and the dock tile |
 
 ## How a day runs
 
 1. **Scan, Monday to Friday at 09:00, 13:00 and 17:00.** `kangaroo-server` owns the scheduler and
-   runs the scan: sweep if stale, scan five per tier, then mark reported. Each slot takes an
-   exclusive `flock` on `data/state/.scan.lock`, so a manual run and a scheduled run never
-   overlap. A missed slot waits for the next one.
-2. **Retry and prune, by hand.** `kangaroo retry` re-checks only the Workday boards whose backoff
-   has come up, then `kangaroo prune` after a clean run. Prune removes boards that are structurally
+   runs it once setup is complete. The scan uses a fresh Workday sweep cache when available.
+   Scheduled and manually triggered server scans share an exclusive `flock` on
+   `data/state/.scan.lock`. A missed slot waits for the next one.
+2. **Retry and prune, by hand.** `jh retry` re-checks only the Workday boards whose backoff
+   has come up, then `jh prune` after a clean run. Prune removes boards that are structurally
    dead, that is a Workday 404 or 422 from a wrong career-site name. Prune appends each removed key to
    `workday_tombstones.yaml`, so the next harvest does not add it again. Delete a tombstone line
    by hand to let a board back in.
@@ -76,9 +77,11 @@ score bonus have one implementation and one YAML shape.
   are no company or title exclusion fields. The scan still filters on the range's minimum;
   the ceiling is carried into the filter document for the brief.
 - **After that the same fields are a page.** Profile sits under System and saves in place.
-  Its four section boxes are collapsible via a keyboard-operable header with a chevron and
-  `aria-expanded`; the wizard's boxes never collapse. The two views share one form, so they
-  cannot drift. Save is disabled until a field changes
+  Its four native tabs are About you, Roles, Places, and Pay & eligibility. Each tab shows
+  the same fields as its corresponding wizard step, with aligned labels and native menus,
+  checkboxes, or radio buttons. Changing the city keeps the current selection until the
+  candidate chooses a replacement or removes it. Save validates the full draft and selects
+  the tab containing the first invalid field. Save is disabled until a field changes
   and while a write is in flight; its own status sits beside it. The write is acknowledged by
   `EngineEvent::ProfileSaved`, so nothing is reported as saved before the server confirms it.
 - **Errors live with the field.** Validation names the field it belongs to; the message is
@@ -88,9 +91,8 @@ score bonus have one implementation and one YAML shape.
   tab stops and answer Enter and Space; future steps are plain status markers, not buttons that
   ignore a press. Short visible choices (country, currency) use `RadioGroup` rather than
   primary-coloured toggles.
-- **Size and spacing come from one rem scale.** `kangaroo-app/src/tokens.rs` holds the few
-  dimensions GPUI's own helpers do not name; raw `px(...)` is left only for physical chrome
-  (hairlines, window bounds, traffic-light inset).
+- **Use native SwiftUI controls and typography.** Use system sizing and spacing for controls
+  and point dimensions for window geometry and the fixed-size setup card.
 - **A profile file beats `filters.yaml`, complete or not.** An unfinished profile has no
   places and therefore matches nothing; it never quietly borrows the old rules. Only a
   workspace with no profile at all reads `filters.yaml`, and that path is for the command
@@ -163,16 +165,16 @@ Seven sources are on in `data/config/sources.yaml`: `jobbank`, `newgrad_list`, `
 - **Location tiers set the order:** vancouver, seattle, toronto, sf_bay_area, remote_canada,
   remote (US or anywhere), rest_of_canada. A Canada posting that matches no metro and is not
   remote lands in rest_of_canada; anything else unmatched is dropped. Keep a US posting and flag
-  it. `--per-tier N` caps each tier in the printed list only. The scheduled scan uses 5.
+  it. Rust stores every posting that passes the filters.
 
 ## Commands
 
-Do not run the archived Python workspace from this branch. `make` targets build the Rust app.
+`make` targets build the SwiftUI app bundle and Rust server. Use `main` to run the production Python workspace.
 
 `kangaroo-server` is a menu-bar agent. It owns the engine, `data/state/kangaroo.db` and the
 scheduler. Its status item shows the kangaroo mark, not a word.
-`kangaroo-app` is the GPUI window; it talks to the server over `data/state/kangaroo.sock` and
-never opens the database. The app starts a sibling server when none answers. The backend port has
+The SwiftUI window talks to the server over `data/state/kangaroo.sock` in development and
+never opens the database. The app starts the bundled Rust helper when none answers. The backend port has
 every source except iCIMS, the scan pipeline, board health, sweep, retry, prune, probe, harvest and
 the brief engine. Read `REPORT.md` for the state.
 
@@ -180,13 +182,13 @@ the brief engine. Read `REPORT.md` for the state.
 |---|---|
 | `make run-server` | Run the menu-bar server in the foreground |
 | `make run` | Build both binaries and launch the desktop app |
-| `target/debug/kangaroo scan --db FILE [--source ID] [--json]` | Run one scan |
-| `target/debug/kangaroo sweep --db FILE [--limit N] [--dry-run]` | Sweep Workday into the cache |
-| `target/debug/kangaroo retry --db FILE [--force] [--dry-run]` | Re-check the boards that failed |
-| `target/debug/kangaroo prune --db FILE [--dry-run]` | Remove structurally dead Workday boards |
-| `target/debug/kangaroo probe-ats --db FILE [--report]` | Probe ATS slugs, rewrite `ats_boards.yaml` |
-| `target/debug/kangaroo harvest workday\|jsonboards --db FILE [--report]` | Rebuild a board list from the feed |
-| `target/debug/kangaroo import --from DIR --db FILE` | Import a Python state directory |
+| `target/debug/jh scan --db FILE [--source ID] [--json]` | Run one scan |
+| `target/debug/jh sweep --db FILE [--limit N] [--dry-run]` | Sweep Workday into the cache |
+| `target/debug/jh retry --db FILE [--force] [--dry-run]` | Re-check the boards that failed |
+| `target/debug/jh prune --db FILE [--dry-run]` | Remove structurally dead Workday boards |
+| `target/debug/jh probe-ats --db FILE [--report]` | Probe ATS slugs, rewrite `ats_boards.yaml` |
+| `target/debug/jh harvest workday\|jsonboards --db FILE [--report]` | Rebuild a board list from the feed |
+| `target/debug/jh import --from DIR --db FILE` | Import a Python state directory |
 
 `--source` takes an id from `sources.yaml`: `jobbank`, `newgrad_list`, `newgrad_json`,
 `ats_boards`, `startups_gallery`, `workatastartup`, `linkedin`, `remotive`. A wrong id matches
@@ -195,46 +197,37 @@ nothing and exits clean, which looks like a quiet day. `--source ats` is wrong a
 
 ## Dashboard
 
-`kangaroo-app` is the desktop window. It holds no state and opens no database. Each window asks
-`kangaroo-server` for a `Snapshot` after it connects, then applies the events that follow, so two
-windows agree. The server broadcasts every event to every client.
+`Kangaroo.app` is the SwiftUI desktop client. The dashboard and Settings share one model and
+connection. The app requests a `Snapshot` after connecting and applies the events that follow.
+The server broadcasts events to all connected clients.
 
 The window is a pipeline in three stages, in the navigation column, grouped under Pipeline with
 the count at the end of each row. A posting with a brief leaves Open for Shortlisted. An applied
 posting moves to Applied. No row is in two tabs. A failed brief stays in Open, so the next press
 retries it.
 
-The title bar is drawn by the app: the wordmark, the current section, the scan state and the
-scan button. AppKit keeps only the traffic lights, placed at the left of that bar.
+The table pane extends to the top of the dashboard. Its controls include a search field, a location
+selector and Scan Now. The pipeline footer shows scan status, and Health has the scan history.
 
-The navigation has Pipeline (Postings, Shortlist, Applied) and System (Health, Profile,
-Settings). Profile edits the same search that setup asked for.
+The navigation has Pipeline (Postings, Shortlist, Applied) and System (Health, Profile).
+Profile edits the same search that setup asked for. Kangaroo → Settings… (Command-comma)
+opens a separate window from the macOS app menu.
 
-The table draws date, location, company and title. The location is the tier label from
-`filters.yaml`, so every row reads as one of the seven ranked locations, and the filter offers
-only those seven; the panel shows the posting's own location text. A row click opens the detail
-panel on the right, and `Esc` closes it. The panel asks for `PostingDetail`, which carries the
-cached text, the salary and keyword fields, and the brief. In the Open tab a column of ticks
-marks rows for one batch brief.
+The inset table shows Select, Date Posted, Location, Title and Company in that order. The Select
+checkboxes appear in Postings and mark rows for a batch brief. The table displays ranked locations
+as plain text and separates rows with spacing. Selecting a row opens a pane on the right with
+the posting's own location text. `Esc` or the pane's close button clears the selection and gives
+the table the full width.
+`PostingDetail` supplies the cached text, the salary and keyword fields, and the brief.
 
 The page size follows the window height, not a fixed count: the app divides the space left by
 the chrome by the row height, so the table never ends in blank space.
 
-The window is Slate: `#F7F7F7` page, `#FFFFFF` card, `#E4E4E4` hairline, `#171717` text,
-`#6B6B6B` muted text, `#3F7D73` teal for actions, `#B4793A` amber as the second voice.
-`crates/kangaroo-app/src/theme.rs` holds those six colours twice — once for the light page, once
-for the dark — and mixes every other token from two of them. The dark tint lifts the teal and
-makes the accent's label near-black, because both would otherwise lose contrast.
-
-The tint is chosen in Settings under Appearance. The choice is saved through `SaveSettings`, and
-the dashboard snapshot carries the stored settings back, so the next launch opens in the same
-tint; `--tint light|dark` overrides it for one run.
-
-The primary accent marks only what the reader can press and where they are: the primary buttons,
-the active navigation row's mark, icon and count, a ticked checkbox, a selected row's border, an
-empty state's icon, and focus. Headings take the text colour. The second accent is spent on the
-Shortlist row and the brief it holds. Status colours carry meaning, so each tint states them
-instead of deriving them.
+The app uses native surfaces and the macOS accent color. Appearance follows the system by default,
+with Light and Dark overrides in Settings. Settings saves appearance and shortcut changes through
+`SaveSettings`. The dashboard snapshot carries the preferences back on each launch.
+`--tint light|dark` overrides appearance for one run.
+The DeepSeek key goes through `SaveDeepSeekKey` to the Rust server and macOS Keychain.
 
 ## Rules
 

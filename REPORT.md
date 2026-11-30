@@ -1,31 +1,40 @@
-# Kangaroo Rust App
+# Kangaroo macOS App
 
-**Branch:** `rust-app` · **Date:** 2026-11-19 · **State:** backend ported, dashboard in, profile and setup in
+**Branch:** `rust-app` · **State:** SwiftUI desktop app with a Rust backend
 
-A native macOS app that replaces the Python server and the web dashboard. The engine is Rust,
-the UI is GPUI with `gpui-component`, and the state is SQLite. The YAML files in `data/config/`
-stay the configuration.
+Kangaroo uses SwiftUI for the macOS desktop app, Rust for the engine and menu-bar agent,
+and SQLite for durable state. The YAML files in `data/config/` configure the engine.
+The remaining Rust port notes describe the backend and the original GPUI migration reference.
 
 `main` is untouched and still runs production on `home`.
 
 The design is in `docs/rust-app-plan.md`. Where the design and this file disagree, this file
 wins, because it describes what runs.
 
+## SwiftUI desktop app
+
+`make build` packages `target/debug/Kangaroo.app` with the SwiftUI client and the Rust
+`kangaroo-server` helper. `make run` opens it on the current workspace, using the same profile
+and SQLite state as the previous desktop client. `make test-swift` tests the JSON-lines Unix
+socket contract against an isolated Rust server. The native app targets macOS 14 or later.
+The GPUI code under `crates/kangaroo-app` is a migration reference and can be built with
+`make legacy-app`. The Rust scan, scheduling, SQLite and brief engines remain the backend.
+
 ## Crates
 
 | Crate | Duty | Tests |
 |---|---|---|
-| `kangaroo-core` | Posting id and dedupe key, apply signatures, filters, score and order, parsing, keywords, config, the profile and the metro catalog | 33 |
-| `kangaroo-db` | SQLite pool, migrations, import | — |
+| `kangaroo-core` | Posting id and dedupe key, apply signatures, filters, score and order, parsing, keywords, config, the profile and the metro catalog | 56 |
+| `kangaroo-db` | SQLite pool and migrations | — |
 | `kangaroo-protocol` | The command, event and dashboard types shared by both processes | — |
 | `kangaroo-scan` | Egress guard, the source trait, and one module per feed | 33 |
 | `kangaroo-engine` | Engine thread, scheduler, scan lock, scan pipeline, ledger, board health, brief/apply commands, profile save, snapshot, one-posting detail | 16 |
 | `kangaroo-brief` | Three-stage brief chain, validator, SQLite brief rows | 5 |
 | `kangaroo-cli` | `import`, `scan`, `sweep`, `retry`, `prune`, `probe-ats`, `harvest` | — |
 | `kangaroo-server` | Menu-bar agent: engine owner, SQLite owner, Unix-socket server | — |
-| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting, first-run setup and the profile page | 28 |
+| `kangaroo-app` | GPUI desktop client: stages, table, tick column, detail panel, scan controls, appearance setting, first-run setup and the profile page | 27 |
 
-115 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
+137 tests pass. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean.
 
 ## Run it
 
@@ -38,8 +47,8 @@ make db         # show the contents
 make reset-db   # delete the database
 ```
 
-The server reads and writes `data/state/kangaroo.db` in the current directory. Set
-`KANGAROO_DB_PATH` to move it and `KANGAROO_SOCKET_PATH` to move the Unix socket. The app starts a
+The server reads and writes `data/state/kangaroo.db` in the current directory. Pass
+`--db FILE` to the server to move it and set `KANGAROO_SOCKET_PATH` to move the Unix socket. The app starts a
 sibling `kangaroo-server` when none answers, then talks to it over that socket.
 
 ## Machine facts
@@ -124,15 +133,21 @@ supplies the words and the tiers; the matching code is unchanged.
   and PDFs through PDFKit, and puts the extracted text in the form. The document itself is
   not copied into the profile; briefs keep reading `data/profile/resume.md`. Choosing or
   removing a file marks the form dirty, so the next save writes an empty buffer too.
+  The panel is opened from a spawned task, not from the click handler: `runModal` spins a
+  nested AppKit loop, which re-enters GPUI while its app is borrowed and aborts the process.
 - **After that** the same fields are the Profile page under System, with one Save. Its four
   section boxes fold up from a keyboard-operable header with a chevron and `aria-expanded`;
   the wizard's boxes never collapse. Save is
   disabled while clean and during the write, and shows its status beside the button. The
   server acknowledges the write with `EngineEvent::ProfileSaved`; until then the form stays
   editable and the wizard stays open. A failed write pins its message to a field and focuses
-  that control. Each hint sits under its label, and validation appears under the field it
-  names as an alert. The stepper and chip removals are tab stops that answer Enter and Space;
-  future steps are inert status markers. Country and currency use a `RadioGroup`.
+  that control. Only finishing setup runs the wizard's step validation; the Profile page
+  saves in place, so an older profile without a "How you want to work" answer cannot block a
+  write. Field edits notify the window, which keeps the button's enabled state and the
+  "Unsaved changes" status in step with the form. Each hint sits under its label, and
+  validation appears under the field it names as an alert. The stepper and chip removals are
+  tab stops that answer Enter and Space; future steps are inert status markers. Country and
+  currency use a `RadioGroup`.
 - **Sizing** lives in `crates/kangaroo-app/src/tokens.rs`: a rem-based scale for the values
   GPUI's own helpers do not name, so the forms zoom with the base font. Raw `px(...)` remains
   only for physical chrome and window bounds.
@@ -193,21 +208,24 @@ asks for the rest when a row is clicked.
 
 ## The window
 
-One page in three parts. The title bar carries the wordmark, the current section, the scan state
-and the scan button; the app draws it, and AppKit keeps only the traffic lights, at the left.
-The navigation column groups the three pipeline stages under Pipeline and the two system pages
-under System, with the count at the end of each stage row. The content area starts with a page
-title and one line of summary, then the table card or the health and settings cards.
+The window controls sit above the navigation column. Navigation groups the three pipeline stages
+under Pipeline and the two system pages under System, with the count at the end of each stage row.
 
-The table draws date, location, company and title, cut down by the search field and the location
-filter, and the date reads as a day: Today, Yesterday, 17 Nov. A row click opens the detail panel
-on the right; `Esc` closes it. The title column takes the width the other
-columns leave, so the table fills its card at any window size, and the fixed columns tighten
-when the drawer takes 400 points.
+On macOS 26 and later the window follows Apple's *Adopting Liquid Glass* guidance. The sidebar
+tabs are buttons, and the active tab's capsule uses `.glassEffect` with interactivity; the rest of
+the sidebar stays plain. Older systems use a flat tint for the active tab.
 
-The page size follows the window height: the app divides the space left by the chrome by the
-40-point row height and shows that many rows, so the table never ends in blank space. Pagination
-appears only when the stage has more rows than the window holds.
+The table fills an inset pane from the top to the bottom of the dashboard. The pane includes a search
+field for titles, companies and locations, a location selector and Scan Now. Dates appear as Today,
+Yesterday or an abbreviated calendar date. The rows use spacing and plain-text location labels.
+Selecting a row opens a second pane on the right.
+`Esc` or the close button dismisses the detail pane and returns the full width to the table.
+
+The page size follows the window height and accounts for the taller posting rows. Page navigation
+appears when the stage has more rows than the window holds.
+
+The SwiftUI Profile page uses four tabs for About you, Roles, Places, and Pay & eligibility.
+The tabs share one draft and Save button. Validation selects the tab with the first invalid field.
 
 In the Open stage a column of ticks marks rows for a batch brief. `Brief` sends one `MakeBriefs`
 for the ticked rows and clears the marks. A tick is drawn by the app, not by the table: the
@@ -220,10 +238,9 @@ a scrolling body, and the three actions in a footer that stays in view: `Open`, 
 proposed resume edits, and the gaps.
 
 The Health page shows the scan state, the board counts, the database path and the posting
-counts. The Settings page shows the model-key state and the shortcuts the window answers to.
-Both are read-only until the real forms exist.
+counts. Kangaroo → Settings… (Command-comma) opens a separate window with Light and Dark appearance, DeepSeek API-key setup through macOS Keychain, and an editable Scan shortcut. The legacy Filter shortcut remains in the saved preferences for wire compatibility.
 
-`--settings` and `--health` open the window on that page, and `--open-first` opens the drawer on
+`--settings` opens the Settings window, `--health` opens the dashboard on Health, and `--open-first` opens the drawer on
 the top posting once the first snapshot arrives. The three exist for screenshots and manual
 checks.
 
@@ -302,16 +319,24 @@ Break one of these and postings re-report or applications orphan.
 
 - **Id.** `sha1(key)[:16]`, lowercase hex.
 - **Key order.** `dedupe_key`, else `source|raw_id`, else lowercase `company|title|location`.
-- **Signature.** Copy the fourteen patterns from `server/scan/posting.py`. Greenhouse, Ashby and
+- **Signature.** Match the Python rules in `server/scan/posting.py` on `main`. Greenhouse, Ashby and
   Lever key on `ats|{id}`. The JSON vendors and iCIMS put the board in the key, because their
   ids are scoped to one board.
 - **Order.** Tier rank, then score high to low, then age, undated last.
 - **Health key.** Workday is `tenant|wd|site`. A JSON vendor is `vendor|slug`.
 - **Dates.** ISO 8601, UTC, seconds.
 
-`fixtures/python/` holds cases that `generate.py` builds from the Python modules. Regenerate
-them when Python changes. A behaviour change must fail a Rust test; never edit a fixture to
-make it pass.
+`fixtures/python/` holds the golden cases used by the Rust tests. Reproduce the checked-in cases
+from the Python modules and filter configuration at commit
+`7b207a329e2bc4677acf22e914ef0f796ab19e81`, using Python with PyYAML installed.
+
+```sh
+reference=$(mktemp -d)
+git archive 7b207a329e2bc4677acf22e914ef0f796ab19e81 archive/server data/config/filters.yaml | tar -x -C "$reference"
+python3 fixtures/python/generate.py "$reference" --output "$reference/generated"
+```
+
+The generator also accepts a separate `main` checkout for comparison against current production.
 
 ## Briefs
 
@@ -359,7 +384,7 @@ per-tier cap shortens a printed list only. It does not touch the dashboard.
 
 | Path | Contents |
 |---|---|
-| `Makefile` | `run`, `run-server`, `check`, `import`, `db`, `reset-db`, and the Python targets |
+| `Makefile` | `run`, `run-server`, `check`, `import`, `db`, and `reset-db` |
 | `crates/` | The nine crates |
 | `migrations/` | `0001_init.sql`, `0002_board_cursor.sql` |
 | `fixtures/python/` | Parity cases and their generator |
