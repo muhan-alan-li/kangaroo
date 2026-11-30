@@ -81,7 +81,17 @@ fn pipeline_cases_match_python() {
     let (kept, _) = pipeline::normalize_and_filter(c["postings"].as_array().unwrap().clone(), &f);
     let mut kept = kept;
     kept.sort_by_key(pipeline::sort_key);
-    let summary:Vec<_>=kept.iter().map(|p|serde_json::json!({"id":p["id"],"score":p["score"],"tier":p["tier"],"tier_rank":p["tier_rank"]})).collect();
+    let summary: Vec<_> = kept
+        .iter()
+        .map(|posting| {
+            serde_json::json!({
+                "id": posting["id"],
+                "score": posting["score"],
+                "tier": posting["tier"],
+                "tier_rank": posting["tier_rank"],
+            })
+        })
+        .collect();
     assert_eq!(summary, c["expected"].as_array().unwrap().to_vec());
     let (capped, dropped) = pipeline::cap_per_tier(kept.clone(), 1);
     let cap_ids: Vec<_> = capped.iter().map(|p| p["id"].clone()).collect();
