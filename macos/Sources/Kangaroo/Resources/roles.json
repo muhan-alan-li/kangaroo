@@ -1,0 +1,361 @@
+{
+  "kinds": [
+    {
+      "key": "swe",
+      "label": "Software engineering",
+      "blurb": "Build software: web, apps, data, platforms and devices."
+    },
+    {
+      "key": "lab",
+      "label": "Lab",
+      "blurb": "Hands-on lab and life-science work: testing and research."
+    },
+    {
+      "key": "healthcare",
+      "label": "Healthcare",
+      "blurb": "Clinical and patient-facing care work."
+    },
+    {
+      "key": "engineering",
+      "label": "Engineering",
+      "blurb": "Engineering outside software: machines, structures and systems."
+    },
+    {
+      "key": "animal_welfare",
+      "label": "Animal welfare",
+      "blurb": "Animal care, welfare, veterinary and conservation work."
+    },
+    {
+      "key": "finance",
+      "label": "Finance",
+      "blurb": "Money, accounts, banking and risk."
+    },
+    {
+      "key": "sales",
+      "label": "Sales",
+      "blurb": "Selling, business development and customer success."
+    },
+    {
+      "key": "marketing_comms",
+      "label": "Marketing & comms",
+      "blurb": "Marketing, content, public relations and growth."
+    },
+    {
+      "key": "operations",
+      "label": "Operations",
+      "blurb": "Operations, projects, administration and logistics."
+    },
+    {
+      "key": "policy",
+      "label": "Policy",
+      "blurb": "Policy, government and public programs."
+    },
+    {
+      "key": "education",
+      "label": "Education",
+      "blurb": "Teaching, tutoring and learning design."
+    },
+    {
+      "key": "legal",
+      "label": "Legal",
+      "blurb": "Legal support, compliance and contracts."
+    },
+    {
+      "key": "hr",
+      "label": "HR",
+      "blurb": "Recruiting and people operations."
+    },
+    {
+      "key": "creative",
+      "label": "Creative",
+      "blurb": "Design, visual and writing craft."
+    }
+  ],
+  "families": [
+    {
+      "key": "software",
+      "label": "Software engineering",
+      "kind": "swe"
+    },
+    {
+      "key": "frontend",
+      "label": "Frontend",
+      "kind": "swe"
+    },
+    {
+      "key": "backend",
+      "label": "Backend",
+      "kind": "swe"
+    },
+    {
+      "key": "full_stack",
+      "label": "Full stack",
+      "kind": "swe"
+    },
+    {
+      "key": "mobile",
+      "label": "Mobile",
+      "kind": "swe"
+    },
+    {
+      "key": "data",
+      "label": "Data",
+      "kind": "swe"
+    },
+    {
+      "key": "machine_learning",
+      "label": "Machine learning",
+      "kind": "swe"
+    },
+    {
+      "key": "devops",
+      "label": "DevOps / SRE",
+      "kind": "swe"
+    },
+    {
+      "key": "qa",
+      "label": "QA / test",
+      "kind": "swe"
+    },
+    {
+      "key": "security",
+      "label": "Security",
+      "kind": "swe"
+    },
+    {
+      "key": "embedded",
+      "label": "Embedded / firmware",
+      "kind": "swe"
+    },
+    {
+      "key": "laboratory",
+      "label": "Laboratory / lab tech",
+      "kind": "lab"
+    },
+    {
+      "key": "biology",
+      "label": "Biology / life sciences",
+      "kind": "lab"
+    },
+    {
+      "key": "research",
+      "label": "Research assistant",
+      "kind": "lab"
+    },
+    {
+      "key": "animal_welfare",
+      "label": "Animal welfare / care",
+      "kind": "animal_welfare"
+    },
+    {
+      "key": "veterinary",
+      "label": "Veterinary",
+      "kind": "animal_welfare"
+    },
+    {
+      "key": "wildlife",
+      "label": "Wildlife / conservation",
+      "kind": "animal_welfare"
+    },
+    {
+      "key": "nursing",
+      "label": "Nursing",
+      "kind": "healthcare"
+    },
+    {
+      "key": "medical_support",
+      "label": "Medical support",
+      "kind": "healthcare"
+    },
+    {
+      "key": "allied_health",
+      "label": "Allied health",
+      "kind": "healthcare"
+    },
+    {
+      "key": "clinical_research",
+      "label": "Clinical research",
+      "kind": "healthcare"
+    },
+    {
+      "key": "mechanical",
+      "label": "Mechanical",
+      "kind": "engineering"
+    },
+    {
+      "key": "electrical",
+      "label": "Electrical",
+      "kind": "engineering"
+    },
+    {
+      "key": "civil",
+      "label": "Civil / structural",
+      "kind": "engineering"
+    },
+    {
+      "key": "industrial",
+      "label": "Industrial / manufacturing",
+      "kind": "engineering"
+    },
+    {
+      "key": "financial_analyst",
+      "label": "Financial analyst",
+      "kind": "finance"
+    },
+    {
+      "key": "accounting",
+      "label": "Accounting",
+      "kind": "finance"
+    },
+    {
+      "key": "banking",
+      "label": "Banking",
+      "kind": "finance"
+    },
+    {
+      "key": "risk",
+      "label": "Risk & compliance",
+      "kind": "finance"
+    },
+    {
+      "key": "sales_development",
+      "label": "Sales development",
+      "kind": "sales"
+    },
+    {
+      "key": "account_executive",
+      "label": "Account executive",
+      "kind": "sales"
+    },
+    {
+      "key": "customer_success",
+      "label": "Customer success",
+      "kind": "sales"
+    },
+    {
+      "key": "marketing",
+      "label": "Marketing",
+      "kind": "marketing_comms"
+    },
+    {
+      "key": "content_social",
+      "label": "Content & social",
+      "kind": "marketing_comms"
+    },
+    {
+      "key": "pr_comms",
+      "label": "PR & communications",
+      "kind": "marketing_comms"
+    },
+    {
+      "key": "growth_seo",
+      "label": "Growth & SEO",
+      "kind": "marketing_comms"
+    },
+    {
+      "key": "operations",
+      "label": "Operations",
+      "kind": "operations"
+    },
+    {
+      "key": "project_management",
+      "label": "Project management",
+      "kind": "operations"
+    },
+    {
+      "key": "logistics",
+      "label": "Logistics & supply chain",
+      "kind": "operations"
+    },
+    {
+      "key": "administration",
+      "label": "Administration",
+      "kind": "operations"
+    },
+    {
+      "key": "policy_analyst",
+      "label": "Policy analyst",
+      "kind": "policy"
+    },
+    {
+      "key": "public_service",
+      "label": "Public service",
+      "kind": "policy"
+    },
+    {
+      "key": "international_dev",
+      "label": "International development",
+      "kind": "policy"
+    },
+    {
+      "key": "teaching",
+      "label": "Teaching",
+      "kind": "education"
+    },
+    {
+      "key": "tutoring",
+      "label": "Tutoring",
+      "kind": "education"
+    },
+    {
+      "key": "instructional_design",
+      "label": "Instructional design",
+      "kind": "education"
+    },
+    {
+      "key": "education_support",
+      "label": "Education support",
+      "kind": "education"
+    },
+    {
+      "key": "legal_support",
+      "label": "Legal support",
+      "kind": "legal"
+    },
+    {
+      "key": "compliance",
+      "label": "Compliance",
+      "kind": "legal"
+    },
+    {
+      "key": "contracts",
+      "label": "Contracts",
+      "kind": "legal"
+    },
+    {
+      "key": "recruiting",
+      "label": "Recruiting",
+      "kind": "hr"
+    },
+    {
+      "key": "hr_generalist",
+      "label": "HR generalist",
+      "kind": "hr"
+    },
+    {
+      "key": "people_operations",
+      "label": "People operations",
+      "kind": "hr"
+    },
+    {
+      "key": "ux_ui",
+      "label": "UX / UI design",
+      "kind": "creative"
+    },
+    {
+      "key": "graphic_design",
+      "label": "Graphic design",
+      "kind": "creative"
+    },
+    {
+      "key": "visual_content",
+      "label": "Visual content",
+      "kind": "creative"
+    },
+    {
+      "key": "writing_editing",
+      "label": "Writing & editing",
+      "kind": "creative"
+    }
+  ]
+}
