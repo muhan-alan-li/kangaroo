@@ -26,12 +26,12 @@ data/profile/
 # is personal (outreach.jsonl holds contacts).
 data/state/
 
-# The archived client's built bundles (archive/client/dist/) are committed: the production
-# server serves them verbatim and has no node on the box. The dev dependency tree is not.
-archive/client/node_modules/
-
 # Any PDF here is a personal document (resume, transcript).
 *.pdf
 
 # Rust build output.
 target/
+
+# Swift package workspace and build output.
+/macos/.build/
+/macos/.swiftpm/

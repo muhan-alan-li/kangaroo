@@ -92,8 +92,8 @@ fn run_menu_bar(
         .spawn(move || {
             while let Ok(action) = menu_rx.recv() {
                 match action {
-                    MenuAction::Open => launch_app(&[]),
-                    MenuAction::Settings => launch_app(&["--settings"]),
+                    MenuAction::Open => launch_app("dashboard", &socket_path),
+                    MenuAction::Settings => launch_app("settings", &socket_path),
                     MenuAction::ScanNow => {
                         let _ = commands.send(Command::Scan {
                             mode: ScanMode::Quick,
@@ -115,17 +115,28 @@ fn run_menu_bar(
 }
 
 #[cfg(target_os = "macos")]
-fn launch_app(args: &[&str]) {
-    let sibling = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join("kangaroo-app")));
-    if let Some(path) = sibling.filter(|path| path.exists()) {
-        let _ = std::process::Command::new(path).args(args).spawn();
-        return;
-    }
+fn launch_app(destination: &str, socket_path: &std::path::Path) {
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let executable = std::env::current_exe().ok();
+    let bundled = executable.as_ref().and_then(|path| path.ancestors().nth(3));
+    let development = root.join("target/debug/Kangaroo.app");
+    let app = bundled
+        .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .or_else(|| development.is_dir().then_some(development.as_path()));
+
+    let socket_path = if socket_path.is_absolute() {
+        socket_path.to_path_buf()
+    } else {
+        root.join(socket_path)
+    };
     let _ = std::process::Command::new("open")
         .arg("-a")
-        .arg("Kangaroo")
-        .args(args)
+        .arg(app.unwrap_or_else(|| std::path::Path::new("Kangaroo")))
+        .arg("--env")
+        .arg(format!("KANGAROO_ROOT={}", root.display()))
+        .arg("--env")
+        .arg(format!("KANGAROO_SOCKET_PATH={}", socket_path.display()))
+        .arg("-u")
+        .arg(format!("kangaroo://{destination}"))
         .spawn();
 }
