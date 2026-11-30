@@ -37,7 +37,7 @@ the Python-generated parity cases.
    Python `b3ed3eb47e36c4a7`, Rust `55983ad8a01c5909`. The Simplify README marks that row with a
    `🔥`, so the company cell is `"🔥 Amazon"`. Python builds the dedupe key from the
    **un-stripped** company (`raw_id = f"{company}|{title}|{location}"` in
-   `archive/server/scan/sources/simplify.py:39`), while Rust strips the emoji *before* building
+   `server/scan/sources/simplify.py:39` on `main`), while Rust strips the emoji *before* building
    the key (`crates/kangaroo-scan/src/sources/simplify.rs:219-220`). Same posting, different ledger id,
    so an already-reported posting re-reports. It only surfaces for postings whose apply URL is
    not a recognised ATS (otherwise `collapse_requisitions` prefers the JSON copy); that is why

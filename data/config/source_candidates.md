@@ -10,13 +10,15 @@ A source is not incorporated until all four are true:
 1. It is reachable from this machine, verified by an actual request (not assumed).
 2. It has an entry in `config/sources.yaml`, with `enabled: true` and a comment saying what
    it is and why it is trusted.
-3. If it revealed employer boards, those slugs have been probed by `server/jobs/probe_ats.py` and
-   folded into `config/ats_boards.yaml`. **A feed that hands over boards is only half-used
+3. If it revealed employer boards, those slugs have been probed by `jh probe-ats` and folded
+   into `data/config/ats_boards.yaml`. **A feed that hands over boards is only half-used
    until this step runs.**
 4. It is written up in the `job-application-run` skill's `references/scanning-and-tiers.md`,
    and `AGENTS.md` still describes the source list correctly.
 
 ## Adopted
+
+Python code paths below refer to the production implementation on `main`.
 
 | id | added | what it is |
 | --- | --- | --- |
