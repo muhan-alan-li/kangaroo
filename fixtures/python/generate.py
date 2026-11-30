@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
-"""Generate deterministic parity cases from the Python implementation."""
+"""Generate parity cases from a separate checkout of the Python workspace."""
+import argparse
 import json
 import sys
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-from archive.server.scan.filters import title_matches, is_level_ii, location_matches
-from archive.server.scan.parsing import parse_salary
-from archive.server.scan.pipeline import cap_per_tier, normalize_and_filter, score, tier_counts
-from archive.server.scan.posting import apply_signature, collapse_requisitions, make_posting
-
-OUT = ROOT / "fixtures/python"
-FILTERS = __import__("yaml").safe_load((ROOT / "data/config/filters.yaml").read_text())
-
-def dump(name, data):
-    (OUT / name).write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+def dump(output, name, data):
+    (output / name).write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path, help="Root of the Python reference checkout")
+    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
+    args = parser.parse_args()
+    reference = args.reference.resolve()
+    package_root = reference if (reference / "server").is_dir() else reference / "archive"
+    filters_path = reference / "data/config/filters.yaml"
+    if not (package_root / "server/scan/pipeline.py").is_file() or not filters_path.is_file():
+        parser.error("reference must contain the Python server and data/config/filters.yaml")
+    sys.path.insert(0, str(package_root))
+
+    import yaml
+    from server.scan.filters import is_level_ii, location_matches, title_matches
+    from server.scan.parsing import parse_salary
+    from server.scan.pipeline import cap_per_tier, normalize_and_filter, sort_key, tier_counts
+    from server.scan.posting import apply_signature, collapse_requisitions, make_posting
+
+    filters = yaml.safe_load(filters_path.read_text())
+    args.output.mkdir(parents=True, exist_ok=True)
+
     identity = []
     for kwargs in [
         dict(source="ats", company="Acme", title="Software Engineer", location="Vancouver, BC", url=None, raw_id="123"),
@@ -28,7 +39,7 @@ def main():
     ]:
         p = make_posting(**kwargs)
         identity.append({"input": kwargs, "expected": p})
-    dump("posting_ids.json", identity)
+    dump(args.output, "posting_ids.json", identity)
 
     urls = [
         "https://boards.greenhouse.io/acme/jobs/12345?gh_src=x",
@@ -48,14 +59,14 @@ def main():
         "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer_JR45",
         "https://apply.workable.com/acme/j/ABC12/", "", "https://acme.bamboohr.com/careers/not-an-id",
     ]
-    dump("apply_signatures.json", [{"url": u, "expected": apply_signature(u)} for u in urls])
+    dump(args.output, "apply_signatures.json", [{"url": u, "expected": apply_signature(u)} for u in urls])
 
     titles = ["Software Engineer", "Senior Software Engineer", "Cloud Developer", "Systems Programmer", "Data Engineer", "Software Engineer II", "Software Engineer I-II", "SDE II"]
     locations = ["Vancouver, BC, Canada", "Remote - Canada", "Toronto, ON", "Seattle, WA", "Remote - United States", "Remote", "Vancouver, WA", "London, England", "", "Surrey, UK", "Anywhere in Canada", "San Francisco, CA", "SF Bay Area", "Calgary, AB", "Montréal, QC", "Greater Vancouver, BC", "Greater Seattle Area", "Remote - US"]
-    dump("filters.json", {
-        "titles": [{"title": t, "expected": title_matches(t, FILTERS)} for t in titles],
-        "levels": [{"title": t, "expected": is_level_ii(t, FILTERS)} for t in titles],
-        "locations": [{"location": l, "expected": location_matches(l, FILTERS)} for l in locations],
+    dump(args.output, "filters.json", {
+        "titles": [{"title": t, "expected": title_matches(t, filters)} for t in titles],
+        "levels": [{"title": t, "expected": is_level_ii(t, filters)} for t in titles],
+        "locations": [{"location": l, "expected": location_matches(l, filters)} for l in locations],
     })
 
     rows = [
@@ -65,13 +76,13 @@ def main():
         make_posting("ats", "Bay Co", "Software Engineer", "San Francisco, CA", "https://jobs.lever.co/bay/0123456789abcdef", date(2026, 11, 11), 2, None, "lever", "d"),
         make_posting("jobbank", "Prairie Co", "Software Developer", "Calgary, AB", None, date(2026, 11, 9), 4, None, None, "e"),
     ]
-    kept, dropped = normalize_and_filter(rows, FILTERS)
-    ordered = sorted(kept, key=__import__("archive.server.scan.pipeline", fromlist=["sort_key"]).sort_key)
+    kept, dropped = normalize_and_filter(rows, filters)
+    ordered = sorted(kept, key=sort_key)
     capped, cap_dropped = cap_per_tier(ordered, 1)
-    dump("pipeline.json", {"postings": rows, "expected": [{"id": p["id"], "score": p["score"], "tier": p["tier"], "tier_rank": p["tier_rank"]} for p in ordered], "kept_ids": [p["id"] for p in ordered], "dropped": dropped, "cap_ids": [p["id"] for p in capped], "cap_dropped": cap_dropped, "tier_counts": tier_counts(ordered, FILTERS)})
+    dump(args.output, "pipeline.json", {"postings": rows, "expected": [{"id": p["id"], "score": p["score"], "tier": p["tier"], "tier_rank": p["tier_rank"]} for p in ordered], "kept_ids": [p["id"] for p in ordered], "dropped": dropped, "cap_ids": [p["id"] for p in capped], "cap_dropped": cap_dropped, "tier_counts": tier_counts(ordered, filters)})
 
     salaries = [None, "", "$50.00 to $70.00 hourly", "$130,000 to $150,000 annually", "$60,000", "$8,000", "$25 per hour", "Competitive salary"]
-    dump("salary.json", [{"input": x, "expected": parse_salary(x)} for x in salaries])
+    dump(args.output, "salary.json", [{"input": x, "expected": parse_salary(x)} for x in salaries])
 
     pairs = [
         (make_posting("newgrad_list", "Acme", "Software Engineer", "Vancouver", "https://boards.greenhouse.io/acme/jobs/123", raw_id="one"), make_posting("ats", "Acme", "Software Engineer", "Vancouver", "https://boards.greenhouse.io/acme/jobs/123", raw_id="two")),
@@ -81,7 +92,7 @@ def main():
     cases = []
     for group in pairs:
         cases.append({"postings": list(group), "keep_ids": [p["id"] for p in collapse_requisitions(list(group))]})
-    dump("collapse.json", cases)
+    dump(args.output, "collapse.json", cases)
 
 if __name__ == "__main__":
     main()
