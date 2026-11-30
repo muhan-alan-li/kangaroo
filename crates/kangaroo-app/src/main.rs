@@ -24,6 +24,7 @@ use gpui::{
     div, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::combobox::ComboboxEvent;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
 use gpui_component::pagination::Pagination;
@@ -39,7 +40,7 @@ use kangaroo_protocol::{
     ScanState, Settings, TierOption,
 };
 use serde_json::json;
-use setup::{ProfileForm, SetupStep};
+use setup::{CityChoice, ProfileForm, SetupStep};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use table::{PostingTable, RowEvent, selection_note, sort_rows};
@@ -320,11 +321,24 @@ impl AppView {
             (view.form.home.clone(), EnterKey::Advance),
             (view.form.city.clone(), EnterKey::AddCity),
             (view.form.comp.clone(), EnterKey::Advance),
+            (view.form.comp_max.clone(), EnterKey::Advance),
             (view.form.max_age.clone(), EnterKey::Advance),
         ];
         for (input, key) in setup_inputs {
             view.watch_enter(&input, window, cx, key);
         }
+
+        // The Save button's disabled state and "Unsaved changes" status are
+        // computed from the form during render. An input notifies only its own
+        // entity on a keystroke, so without this the Save button keeps the
+        // state it had when the last render happened and never enables.
+        let city_combo = view.form.city_combo.clone();
+        view._subscriptions.push(cx.subscribe(
+            &city_combo,
+            |_, _, _: &ComboboxEvent<SearchableVec<CityChoice>>, cx| {
+                cx.notify();
+            },
+        ));
 
         let location = view.location.clone();
         view._subscriptions.push(cx.subscribe(
@@ -1644,15 +1658,33 @@ impl AppView {
 
     /// Pick a resume file, extract its text, and put both in the form. The
     /// brief engine reads text, so only the text is saved in the profile.
-    fn choose_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match resume_file::pick() {
-            Ok(Some(picked)) => self
-                .form
-                .set_picked_resume(picked.name, picked.text, window, cx),
-            Ok(None) => {}
-            Err(message) => self.form.resume_error = Some(message),
-        }
-        cx.notify();
+    ///
+    /// `NSOpenPanel::runModal` spins a nested AppKit event loop. Calling it
+    /// from this click handler leaves GPUI's app borrowed while that loop
+    /// dispatches other work — the blink cursor, for one — and the re-entry
+    /// aborts the process. Open the panel from a spawned task instead, where
+    /// no borrow is held, then come back through the window to fill the form.
+    fn choose_resume(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let picked = resume_file::pick();
+            cx.update(|cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        match picked {
+                            Ok(Some(picked)) => {
+                                view.form
+                                    .set_picked_resume(picked.name, picked.text, window, cx)
+                            }
+                            Ok(None) => {}
+                            Err(message) => view.form.resume_error = Some(message),
+                        }
+                        cx.notify();
+                    });
+                });
+            });
+        })
+        .detach();
     }
 
     /// Forget the chosen file and the text taken from it.
@@ -1688,6 +1720,10 @@ impl AppView {
             &input,
             window,
             move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                    return;
+                }
                 let InputEvent::PressEnter { secondary, .. } = event else {
                     return;
                 };
@@ -1820,16 +1856,19 @@ impl AppView {
         if self.save_pending {
             return;
         }
-        if let Some(step) = SetupStep::ALL
-            .iter()
-            .copied()
-            .find(|step| self.form.check(*step, cx).is_some())
+        // Only finishing setup runs the wizard's step validation. The Profile
+        // page edits an already-complete profile in place; re-checking here
+        // would block every save on an older profile that has no
+        // "How you want to work" answer, with no visible reason on this page.
+        if self.setup_step.is_some()
+            && let Some(step) = SetupStep::ALL
+                .iter()
+                .copied()
+                .find(|step| self.form.check(*step, cx).is_some())
         {
             let (field, message) = self.form.check(step, cx).unwrap();
             self.form.set_error(field, message);
-            if self.setup_step.is_some() {
-                self.setup_step = Some(step);
-            }
+            self.setup_step = Some(step);
             self.focus_error_field(window, cx);
             cx.notify();
             return;
