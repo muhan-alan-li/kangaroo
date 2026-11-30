@@ -59,6 +59,9 @@ pub enum Command {
     Unapply {
         posting_ids: Vec<String>,
     },
+    SaveDeepSeekKey {
+        key: String,
+    },
     SaveSettings {
         settings: Settings,
     },
@@ -228,6 +231,9 @@ pub enum EngineEvent {
     ProfileSaved {
         ok: bool,
         message: String,
+    },
+    DeepSeekKeySaved {
+        ok: bool,
     },
     Error {
         kind: ErrorKind,

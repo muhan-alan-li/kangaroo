@@ -269,29 +269,25 @@ async fn run_engine(
                         text: Some(text).filter(|text| !text.starts_with("(resume")),
                     });
                 }
+                Ok(Command::SaveDeepSeekKey { key }) => {
+                    let ok = kangaroo_brief::llm::save_deepseek_key(&key).is_ok();
+                    if ok {
+                        emit_dashboard(
+                            &events,
+                            snapshot(&pool, &db_path, config_files, scan_state.clone()).await,
+                        );
+                    }
+                    let _ = events.send(EngineEvent::DeepSeekKeySaved { ok });
+                }
                 Ok(Command::SaveSettings { settings }) => {
                     if let Some(pool) = &pool {
-                        let mut values = settings.values.clone();
-                        if let Some(key) = values
-                            .get("deepseek_api_key")
-                            .and_then(Value::as_str)
-                            .filter(|key| !key.is_empty())
-                            .map(str::to_owned)
-                        {
-                            let stored = std::process::Command::new("security")
-                                .args([
-                                    "add-generic-password",
-                                    "-U",
-                                    "-s",
-                                    "com.muhanli.kangaroo.deepseek",
-                                    "-a",
-                                    "kangaroo",
-                                    "-w",
-                                    &key,
-                                ])
-                                .status()
-                                .is_ok_and(|status| status.success());
-                            if !stored {
+                        let mut values = settings.values;
+                        if let Some(object) = values.as_object_mut() {
+                            // Older clients may still submit the key with Settings.
+                            if let Some(key) = object.remove("deepseek_api_key")
+                                && let Some(key) = key.as_str().filter(|key| !key.is_empty())
+                                && kangaroo_brief::llm::save_deepseek_key(key).is_err()
+                            {
                                 emit_error(
                                     &events,
                                     ErrorKind::General,
@@ -299,14 +295,11 @@ async fn run_engine(
                                     "settings",
                                 );
                             }
-                            if let Some(object) = values.as_object_mut() {
-                                object.remove("deepseek_api_key");
-                            }
                         }
                         let stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
                         let _ = sqlx::query(
                             "INSERT INTO settings(key,value_json,updated_at) VALUES('app',?,?)
-                             ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,
+                             ON CONFLICT(key) DO UPDATE SET value_json=json_patch(settings.value_json, excluded.value_json),
                                 updated_at=excluded.updated_at",
                         )
                         .bind(values.to_string())
@@ -411,7 +404,7 @@ async fn snapshot(
         open: Vec::new(),
         shortlisted: Vec::new(),
         applied: Vec::new(),
-        briefs_enabled: briefs_enabled(),
+        briefs_enabled: kangaroo_brief::llm::has_credential(),
         board_total: 0,
         board_ok: 0,
         board_failing: 0,
@@ -637,30 +630,6 @@ fn string_list(raw: Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn briefs_enabled() -> bool {
-    if std::env::var("DEEPSEEK_API_KEY").is_ok_and(|key| !key.is_empty()) {
-        return true;
-    }
-    let keychain = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "com.muhanli.kangaroo.deepseek",
-            "-w",
-        ])
-        .output();
-    if keychain.is_ok_and(|output| output.status.success()) {
-        return true;
-    }
-    std::env::var("HOME")
-        .ok()
-        .map(|home| {
-            std::path::PathBuf::from(home)
-                .join(".hermes")
-                .join("auth.json")
-        })
-        .is_some_and(|path| path.exists())
-}
 fn emit_dashboard(tx: &flume::Sender<EngineEvent>, snapshot: DashboardSnapshot) {
     let _ = tx.send(EngineEvent::Dashboard(snapshot));
 }

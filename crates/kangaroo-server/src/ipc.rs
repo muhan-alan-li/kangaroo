@@ -10,6 +10,7 @@ use kangaroo_protocol::{Command, EngineEvent, WireMessage};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
@@ -40,6 +41,8 @@ pub fn serve(
     let _ = fs::remove_file(&path);
     let listener =
         UnixListener::bind(&path).with_context(|| format!("could not bind {}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("could not restrict access to {}", path.display()))?;
     let clients: ClientList = Arc::new(Mutex::new(Vec::new()));
 
     // One writer drains the engine's event stream and fans it out. A client

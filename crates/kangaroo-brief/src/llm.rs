@@ -18,6 +18,10 @@ impl std::fmt::Display for LLMError {
 }
 impl std::error::Error for LLMError {}
 
+pub fn has_credential() -> bool {
+    credential().is_ok()
+}
+
 fn credential() -> Result<(String, String)> {
     let key = std::env::var("DEEPSEEK_API_KEY").ok();
     let base = std::env::var("DEEPSEEK_BASE_URL").ok();
@@ -68,14 +72,38 @@ fn credential() -> Result<(String, String)> {
     Ok((key.to_owned(), base.trim_end_matches('/').to_owned()))
 }
 
+const KEYCHAIN_SERVICE: &str = "com.muhanli.kangaroo.deepseek";
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ACCOUNT: &str = "kangaroo";
+
+pub fn save_deepseek_key(key: &str) -> Result<()> {
+    let key = key.trim();
+    anyhow::ensure!(!key.is_empty(), "Enter a DeepSeek API key.");
+    #[cfg(target_os = "macos")]
+    {
+        security_framework::passwords::set_generic_password(
+            KEYCHAIN_SERVICE,
+            KEYCHAIN_ACCOUNT,
+            key.as_bytes(),
+        )?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("Saving a key requires macOS Keychain.")
+}
+
 fn keychain_key() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(bytes) =
+        security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        && let Ok(key) = String::from_utf8(bytes)
+        && !key.trim().is_empty()
+    {
+        return Some(key.trim().to_owned());
+    }
+
     let output = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "com.muhanli.kangaroo.deepseek",
-            "-w",
-        ])
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
         .output()
         .ok()?;
     if !output.status.success() {
