@@ -24,10 +24,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var setupRequired = false
     @Published private(set) var resumeText: String?
     @Published private(set) var profileSave: SaveStatus = .idle
+    @Published private(set) var inferenceModels: [InferenceModel] = []
+    @Published private(set) var catalogStatus: SaveStatus = .idle
     @Published private(set) var providerSave: SaveStatus = .idle
     @Published private(set) var appearance: AppAppearance = .system
     @Published private(set) var scanShortcut = "cmd-r"
     @Published private(set) var filterShortcut = "cmd-f"
+
+    var inferenceAvailable: Bool { snapshot?.supportsInference == true }
 
     private var workspace: Workspace?
     private var client: ServerConnection?
@@ -38,6 +42,9 @@ final class AppModel: ObservableObject {
     private var detailID: String?
     private var requestedResume = false
     private var tintOverride: AppAppearance?
+    private var catalogRequestID: String?
+    private var catalogTimeout: Task<Void, Never>?
+    private var inferenceSaveID: String?
     private var pendingPreferences: [String: JSONValue] = [:]
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -86,7 +93,14 @@ final class AppModel: ObservableObject {
             connection = .disconnected(reason)
             pendingPreferences.removeAll()
             if profileSave == .saving { profileSave = .failed("Connection lost while saving.") }
-            if providerSave == .saving { providerSave = .failed("Connection lost while saving.") }
+            if inferenceSaveID != nil {
+                inferenceSaveID = nil
+                providerSave = .failed("Connection lost while saving.")
+            }
+            if catalogRequestID != nil {
+                finishCatalogRequest()
+                catalogStatus = .failed("Connection lost while loading models.")
+            }
             if !attemptedLaunch {
                 attemptedLaunch = true
                 if serverProcess?.isRunning != true, let workspace, workspace.server != nil {
@@ -155,9 +169,15 @@ final class AppModel: ObservableObject {
             } else {
                 profileSave = .failed(outcome.message ?? "Could not save the profile.")
             }
-        case let .deepSeekKeySaved(outcome):
-            guard providerSave == .saving else { return }
-            providerSave = outcome.ok ? .saved : .failed("Could not save the API key to Keychain.")
+        case let .inferenceModels(result):
+            guard result.requestID == catalogRequestID else { return }
+            finishCatalogRequest()
+            inferenceModels = result.models
+            catalogStatus = result.error.map(SaveStatus.failed) ?? .saved
+        case let .inferenceSaved(outcome):
+            guard outcome.requestID == inferenceSaveID else { return }
+            inferenceSaveID = nil
+            providerSave = outcome.error.map(SaveStatus.failed) ?? .saved
         case let .error(failure):
             if failure.source != "profile" || profileSave != .saving { message = failure.message }
         case .unsupported: break
@@ -234,11 +254,66 @@ final class AppModel: ObservableObject {
             ? .saving : .failed("The Kangaroo server is unavailable.")
     }
 
-    func saveDeepSeekKey(_ key: String) {
-        guard providerSave != .saving else { return }
-        providerSave = send("SaveDeepSeekKey", payload: ["key": key])
-            ? .saving : .failed("The Kangaroo server is unavailable.")
+    private struct InferenceRequest: Encodable {
+        let requestID: String
+        let settings: InferenceSettings
+        let key: String
+
+        private enum CodingKeys: String, CodingKey { case requestID = "request_id", settings, key }
     }
+
+    private func finishCatalogRequest() {
+        catalogTimeout?.cancel()
+        catalogTimeout = nil
+        catalogRequestID = nil
+    }
+
+    func resetInferenceDraft() {
+        finishCatalogRequest()
+        inferenceModels = []
+        catalogStatus = .idle
+        if inferenceSaveID == nil { providerSave = .idle }
+    }
+
+    func loadInferenceModels(_ settings: InferenceSettings, key: String) {
+        resetInferenceDraft()
+        guard inferenceAvailable else {
+            catalogStatus = .failed(Self.inferenceUnavailableMessage)
+            return
+        }
+        let id = UUID().uuidString
+        if send("ListInferenceModels", payload: InferenceRequest(requestID: id, settings: settings, key: key)) {
+            catalogRequestID = id
+            catalogStatus = .saving
+            catalogTimeout = Task { [weak self] in
+                // The helper allows up to 30 seconds for provider requests.
+                do { try await Task.sleep(for: .seconds(35)) } catch { return }
+                guard let self, self.catalogRequestID == id else { return }
+                self.finishCatalogRequest()
+                self.catalogStatus = .failed("The Kangaroo helper didn’t reply. Try loading the models again.")
+            }
+        } else {
+            catalogStatus = .failed("The Kangaroo server is unavailable.")
+        }
+    }
+
+    func saveInference(_ settings: InferenceSettings, key: String) {
+        guard inferenceSaveID == nil else { return }
+        guard inferenceAvailable else {
+            providerSave = .failed(Self.inferenceUnavailableMessage)
+            return
+        }
+        let id = UUID().uuidString
+        if send("SaveInference", payload: InferenceRequest(requestID: id, settings: settings, key: key)) {
+            inferenceSaveID = id
+            providerSave = .saving
+        } else {
+            providerSave = .failed("The Kangaroo server is unavailable.")
+        }
+    }
+
+    static let inferenceUnavailableMessage =
+        "Quit the Kangaroo helper from its menu-bar icon, then reopen Kangaroo to start the updated helper."
 
     func setAppearance(_ value: AppAppearance) {
         guard savePreferences(["tint": .string(value.rawValue)]) else { return }

@@ -282,6 +282,41 @@ async fn run_engine(
                     }
                     let _ = events.send(EngineEvent::DeepSeekKeySaved { ok });
                 }
+                Ok(Command::ListInferenceModels { request_id, settings, key }) => {
+                    let pool = pool.clone();
+                    let events = events.clone();
+                    tokio::spawn(async move {
+                        let result = match pool {
+                            Some(pool) => tokio::time::timeout(
+                                StdDuration::from_secs(30),
+                                kangaroo_brief::inference::list_models(&pool, settings, key),
+                            )
+                            .await
+                            .map_err(|_| anyhow::anyhow!("Loading the models timed out."))
+                            .and_then(|result| result),
+                            None => Err(anyhow::anyhow!("The database is unavailable.")),
+                        };
+                        let (models, error) = match result {
+                            Ok(models) => (models, None),
+                            Err(error) => (Vec::new(), Some(error.to_string())),
+                        };
+                        let _ = events.send(EngineEvent::InferenceModels { request_id, models, error });
+                    });
+                }
+                Ok(Command::SaveInference { request_id, settings, key }) => {
+                    let result = match &pool {
+                        Some(pool) => kangaroo_brief::inference::save(pool, settings, &key).await,
+                        None => Err(anyhow::anyhow!("The database is unavailable.")),
+                    };
+                    if result.is_ok() {
+                        emit_dashboard(
+                            &events,
+                            snapshot(&pool, &db_path, config_files, scan_state.clone()).await,
+                        );
+                    }
+                    let error = result.err().map(|error| error.to_string());
+                    let _ = events.send(EngineEvent::InferenceSaved { request_id, error });
+                }
                 Ok(Command::SaveSettings { settings }) => {
                     if let Some(pool) = &pool {
                         let mut values = settings.values;
@@ -401,6 +436,8 @@ async fn snapshot(
     config_files: usize,
     scan_state: ScanState,
 ) -> DashboardSnapshot {
+    let (inference, briefs_enabled) =
+        kangaroo_brief::llm::dashboard_connection(pool.as_ref()).await;
     let mut out = DashboardSnapshot {
         live_postings: 0,
         seen_count: 0,
@@ -412,7 +449,9 @@ async fn snapshot(
         open: Vec::new(),
         shortlisted: Vec::new(),
         applied: Vec::new(),
-        briefs_enabled: kangaroo_brief::llm::has_credential(),
+        briefs_enabled,
+        inference,
+        supports_inference: true,
         board_total: 0,
         board_ok: 0,
         board_failing: 0,

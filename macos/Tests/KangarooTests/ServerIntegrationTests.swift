@@ -173,6 +173,17 @@ final class ServerIntegrationTests: XCTestCase {
                 && model.snapshot?.settings["shortcuts"] == .array([.string("cmd-shift-r"), .string("alt-cmd-f")])
         }
 
+        XCTAssertTrue(model.inferenceAvailable)
+        model.loadInferenceModels(InferenceSettings(provider: .custom), key: "")
+        try await eventually("model discovery reply") {
+            model.catalogStatus == .failed("Enter a valid API URL.")
+        }
+        let inference = InferenceSettings(provider: .custom, baseURL: "http://localhost:11434/v1", model: "fixture-model")
+        model.saveInference(inference, key: "")
+        try await eventually("inference acknowledgment") {
+            model.providerSave == .saved && model.snapshot?.inference == inference
+        }
+
         let reopened = AppModel(arguments: [])
         reopened.start(in: workspace)
         try await eventually("saved settings on a fresh connection") {
@@ -180,6 +191,7 @@ final class ServerIntegrationTests: XCTestCase {
                 && reopened.appearance == .dark
                 && reopened.scanShortcut == "cmd-shift-r"
                 && reopened.filterShortcut == "alt-cmd-f"
+                && reopened.snapshot?.inference == inference
         }
 
         reopened.setAppearance(.system)

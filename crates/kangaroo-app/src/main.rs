@@ -2751,7 +2751,9 @@ fn main() {
                                     }
                                     // A save reply is handled before this block,
                                     // where a Window is available for focus.
-                                    EngineEvent::ProfileSaved { .. } => {}
+                                    EngineEvent::ProfileSaved { .. }
+                                    | EngineEvent::InferenceModels { .. }
+                                    | EngineEvent::InferenceSaved { .. } => {}
                                 }
                                 cx.notify();
                             });

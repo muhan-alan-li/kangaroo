@@ -1,7 +1,7 @@
 //! The default brief engine: locate the posting, run stages A → B → C,
 //! validate the edits, and persist the result in SQLite.
 
-use crate::{stages, validate};
+use crate::{llm, stages, validate};
 use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -24,22 +24,29 @@ pub async fn generate(pool: &SqlitePool, root: &Path, posting_id: &str) -> Value
     // default file and then to the legacy workspace file.
     let profile = kangaroo_core::profile::load_profile(root).ok().flatten();
     let resume = kangaroo_core::profile::resume_text(root, profile.as_ref());
-    let _ = mark_running(pool, posting_id).await;
+    let connection = match llm::connection(pool).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            return failed(pool, posting_id, &error, &description_source, started).await;
+        }
+    };
+    let engine = serde_json::to_value(connection.settings.provider).unwrap_or_default();
+    let _ = mark_running(pool, posting_id, engine.as_str().unwrap_or("inference")).await;
 
-    let requirements = match stages::requirements(root, &row, &text).await {
+    let requirements = match stages::requirements(&connection, root, &row, &text).await {
         Ok(value) => value,
         Err(error) => {
             return failed(pool, posting_id, &error, &description_source, started).await;
         }
     };
-    let matches = match stages::matches(root, &row, &text, &requirements, &resume).await {
+    let matches = match stages::matches(&connection, root, &requirements, &resume).await {
         Ok(value) => value,
         Err(error) => {
             return failed(pool, posting_id, &error, &description_source, started).await;
         }
     };
     let _ = write_raw(pool, posting_id, &requirements, &matches).await;
-    let written = match stages::brief(root, &row, &text, &requirements, &matches, &resume).await {
+    let written = match stages::brief(&connection, root, &row, &text, &matches, &resume).await {
         Ok(value) => value,
         Err(error) => {
             return failed(pool, posting_id, &error, &description_source, started).await;
@@ -152,15 +159,16 @@ async fn description(pool: &SqlitePool, posting_id: &str) -> (String, String) {
     }
 }
 
-async fn mark_running(pool: &SqlitePool, posting_id: &str) -> Result<()> {
+async fn mark_running(pool: &SqlitePool, posting_id: &str, engine: &str) -> Result<()> {
     let stamp = now();
     sqlx::query(
         "INSERT INTO briefs(posting_id,status,engine,generated_at,started_at,payload_json,error)
-         VALUES(?, 'running', 'deepseek', NULL, ?, '{}', NULL)
-         ON CONFLICT(posting_id) DO UPDATE SET status='running', engine='deepseek',
+         VALUES(?, 'running', ?, NULL, ?, '{}', NULL)
+         ON CONFLICT(posting_id) DO UPDATE SET status='running', engine=excluded.engine,
             generated_at=NULL, started_at=excluded.started_at, payload_json='{}', error=NULL",
     )
     .bind(posting_id)
+    .bind(engine)
     .bind(&stamp)
     .execute(pool)
     .await?;
@@ -196,9 +204,9 @@ async fn write_result(
     let stamp = now();
     sqlx::query(
         "INSERT INTO briefs(posting_id,status,engine,generated_at,started_at,payload_json,error)
-         VALUES(?,?, 'deepseek', ?, NULL, ?, ?)
+         VALUES(?,?, NULL, ?, NULL, ?, ?)
          ON CONFLICT(posting_id) DO UPDATE SET status=excluded.status,
-            engine=excluded.engine, generated_at=excluded.generated_at,
+            generated_at=excluded.generated_at,
             payload_json=excluded.payload_json, error=excluded.error",
     )
     .bind(posting_id)

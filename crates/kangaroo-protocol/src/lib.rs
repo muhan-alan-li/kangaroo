@@ -36,6 +36,31 @@ pub struct Settings {
     pub values: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceProvider {
+    OpenRouter,
+    DeepSeek,
+    OpenAi,
+    Claude,
+    Cerebras,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InferenceSettings {
+    pub provider: InferenceProvider,
+    pub base_url: String,
+    pub model: String,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InferenceModel {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
     Scan {
@@ -60,6 +85,16 @@ pub enum Command {
         posting_ids: Vec<String>,
     },
     SaveDeepSeekKey {
+        key: String,
+    },
+    ListInferenceModels {
+        request_id: String,
+        settings: InferenceSettings,
+        key: String,
+    },
+    SaveInference {
+        request_id: String,
+        settings: InferenceSettings,
         key: String,
     },
     SaveSettings {
@@ -197,8 +232,7 @@ pub struct DashboardSnapshot {
     pub shortlisted: Vec<PostingRow>,
     #[serde(default)]
     pub applied: Vec<PostingRow>,
-    /// True when a DeepSeek credential exists, so the app can gate the brief
-    /// buttons without asking for one on every click.
+    /// True when an inference connection is available for briefs.
     #[serde(default)]
     pub briefs_enabled: bool,
     #[serde(default)]
@@ -213,6 +247,10 @@ pub struct DashboardSnapshot {
     /// keeping its own copy of the file.
     #[serde(default)]
     pub settings: serde_json::Value,
+    #[serde(default)]
+    pub inference: Option<InferenceSettings>,
+    #[serde(default)]
+    pub supports_inference: bool,
     /// The user's search profile, or `None` before setup has run. A profile
     /// that is present but not complete still means "show setup".
     #[serde(default)]
@@ -247,6 +285,15 @@ pub enum EngineEvent {
     },
     DeepSeekKeySaved {
         ok: bool,
+    },
+    InferenceModels {
+        request_id: String,
+        models: Vec<InferenceModel>,
+        error: Option<String>,
+    },
+    InferenceSaved {
+        request_id: String,
+        error: Option<String>,
     },
     Error {
         kind: ErrorKind,

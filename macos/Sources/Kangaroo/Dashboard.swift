@@ -705,7 +705,7 @@ struct DashboardView: View {
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if activeSection == .postings, !markedOpenIDs.isEmpty, model.snapshot?.briefsEnabled != true {
-                Text("Add a DeepSeek API key in Settings to generate briefs.")
+                Text("Configure an inference provider in Settings to generate briefs.")
             }
             HStack {
                 scanStatus.font(WorkspaceType.metadata).lineLimit(1)
@@ -735,7 +735,7 @@ struct DashboardView: View {
             .buttonStyle(.borderedProminent)
             .tint(palette.action)
             .disabled(count == 0 || !isConnected || model.snapshot?.briefsEnabled != true)
-            .help(model.snapshot?.briefsEnabled == true ? "Generate briefs for the selected postings" : "Add a DeepSeek API key in Settings to generate briefs")
+            .help(model.snapshot?.briefsEnabled == true ? "Generate briefs for the selected postings" : "Configure an inference provider in Settings to generate briefs")
         }
     }
 

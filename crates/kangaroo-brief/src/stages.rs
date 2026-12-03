@@ -2,9 +2,9 @@
 //! needs: A never sees the resume, B sees the resume before the requirements,
 //! C sees the matrix.
 
-use crate::llm;
+use crate::inference::Connection;
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 pub const MAX_POSTING_TEXT: usize = 12000;
@@ -43,7 +43,12 @@ fn cap_text(text: &str) -> String {
     text.chars().take(MAX_POSTING_TEXT).collect()
 }
 
-pub async fn requirements(root: &Path, row: &Value, text: &str) -> Result<Value> {
+pub(crate) async fn requirements(
+    connection: &Connection,
+    root: &Path,
+    row: &Value,
+    text: &str,
+) -> Result<Value> {
     let system = system_prompt(root, "brief_stage_a_system.md");
     let user = format!(
         "# The posting\n\n- title: {}\n- company: {}\n- location: {}\n\n## Posting text\n\n```\n{}\n```",
@@ -52,20 +57,12 @@ pub async fn requirements(root: &Path, row: &Value, text: &str) -> Result<Value>
         row.get("location").and_then(Value::as_str).unwrap_or(""),
         cap_text(text)
     );
-    llm::chat_json(
-        &[
-            json!({"role": "system", "content": system}),
-            json!({"role": "user", "content": user}),
-        ],
-        3,
-    )
-    .await
+    connection.chat_json(&system, &user).await
 }
 
-pub async fn matches(
+pub(crate) async fn matches(
+    connection: &Connection,
     root: &Path,
-    _row: &Value,
-    _text: &str,
     requirements: &Value,
     resume: &str,
 ) -> Result<Value> {
@@ -80,21 +77,14 @@ pub async fn matches(
         },
         serde_json::to_string_pretty(requirements)?
     );
-    llm::chat_json(
-        &[
-            json!({"role": "system", "content": system}),
-            json!({"role": "user", "content": user}),
-        ],
-        3,
-    )
-    .await
+    connection.chat_json(&system, &user).await
 }
 
-pub async fn brief(
+pub(crate) async fn brief(
+    connection: &Connection,
     root: &Path,
     row: &Value,
     text: &str,
-    _requirements: &Value,
     matches: &Value,
     resume: &str,
 ) -> Result<Value> {
@@ -114,12 +104,5 @@ pub async fn brief(
         row.get("url").and_then(Value::as_str).unwrap_or(""),
         cap_text(text)
     );
-    llm::chat_json(
-        &[
-            json!({"role": "system", "content": system}),
-            json!({"role": "user", "content": user}),
-        ],
-        3,
-    )
-    .await
+    connection.chat_json(&system, &user).await
 }

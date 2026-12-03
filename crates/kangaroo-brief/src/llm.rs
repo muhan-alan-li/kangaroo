@@ -1,8 +1,10 @@
-//! A minimal OpenAI-compatible chat client for the brief generator. The key is
-//! read from the environment, the Keychain, or the pool Hermes already keeps.
+//! Text completions for the brief generator.
 
+use crate::inference::{self, Connection};
 use anyhow::{Result, anyhow};
+use kangaroo_protocol::{InferenceProvider, InferenceSettings};
 use serde_json::{Value, json};
+use sqlx::SqlitePool;
 use std::{path::PathBuf, time::Duration};
 
 pub const DEFAULT_BASE: &str = "https://api.deepseek.com/v1";
@@ -18,14 +20,37 @@ impl std::fmt::Display for LLMError {
 }
 impl std::error::Error for LLMError {}
 
-pub fn has_credential() -> bool {
-    credential().is_ok()
+pub async fn dashboard_connection(pool: Option<&SqlitePool>) -> (Option<InferenceSettings>, bool) {
+    if let Some(pool) = pool {
+        return match inference::load(pool).await {
+            Ok(Some(saved)) => {
+                // A dashboard snapshot must not unlock the Keychain. Read the
+                // actual key only when the user requests inference.
+                let configured = saved.is_configured();
+                (Some(saved.settings), configured)
+            }
+            Ok(None) => (None, legacy_configured()),
+            Err(_) => (None, false),
+        };
+    }
+    (None, legacy_configured())
+}
+
+pub(crate) async fn connection(pool: &SqlitePool) -> Result<Connection> {
+    {
+        let _guard = inference::CONNECTION_LOCK.lock().await;
+        if let Some(saved) = inference::load(pool).await? {
+            return saved.connection();
+        }
+    }
+    let (key, base) = credential()?;
+    let model = std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+    Ok(Connection::legacy(base, model, key))
 }
 
 fn credential() -> Result<(String, String)> {
-    let key = std::env::var("DEEPSEEK_API_KEY").ok();
     let base = std::env::var("DEEPSEEK_BASE_URL").ok();
-    if let Some(key) = key.filter(|key| !key.is_empty()) {
+    if let Some(key) = env_key().or_else(keychain_key) {
         return Ok((
             key,
             base.unwrap_or_else(|| DEFAULT_BASE.into())
@@ -33,14 +58,20 @@ fn credential() -> Result<(String, String)> {
                 .to_owned(),
         ));
     }
-    if let Some(key) = keychain_key() {
-        return Ok((
-            key,
-            base.unwrap_or_else(|| DEFAULT_BASE.into())
-                .trim_end_matches('/')
-                .to_owned(),
-        ));
-    }
+    hermes_credential(base)
+}
+
+fn legacy_configured() -> bool {
+    env_key().is_some() || has_legacy_keychain_item() || hermes_credential(None).is_ok()
+}
+
+fn env_key() -> Option<String> {
+    std::env::var("DEEPSEEK_API_KEY")
+        .ok()
+        .filter(|key| !key.is_empty())
+}
+
+fn hermes_credential(base: Option<String>) -> Result<(String, String)> {
     let auth = PathBuf::from(std::env::var("HOME").unwrap_or_default())
         .join(".hermes")
         .join("auth.json");
@@ -57,7 +88,7 @@ fn credential() -> Result<(String, String)> {
         .unwrap_or(Value::Null);
     let Some(key) = entry.get("access_token").and_then(Value::as_str) else {
         return Err(LLMError(
-            "no DeepSeek API key: set DEEPSEEK_API_KEY or add one in Settings".into(),
+            "Choose an inference provider in Settings to generate briefs.".into(),
         )
         .into());
     };
@@ -75,6 +106,24 @@ fn credential() -> Result<(String, String)> {
 const KEYCHAIN_SERVICE: &str = "com.muhanli.kangaroo.deepseek";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_ACCOUNT: &str = "kangaroo";
+
+#[cfg(target_os = "macos")]
+fn has_legacy_keychain_item() -> bool {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+
+    ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(KEYCHAIN_SERVICE)
+        .load_attributes(true)
+        .skip_authenticated_items(true)
+        .search()
+        .is_ok_and(|items| !items.is_empty())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_legacy_keychain_item() -> bool {
+    false
+}
 
 pub fn save_deepseek_key(key: &str) -> Result<()> {
     let key = key.trim();
@@ -113,90 +162,88 @@ fn keychain_key() -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-/// One completion, returning the parsed JSON object from the assistant's
-/// content. Retries the transport and JSON-mode flakes, never a 4xx.
-pub async fn chat_json(messages: &[Value], attempts: usize) -> Result<Value> {
-    let mut last = anyhow!("the model did not return JSON");
-    for attempt in 0..attempts {
-        match chat_once(messages).await {
-            Ok(content) => match parse_json(&content) {
-                Ok(value) => return Ok(value),
-                Err(error) => last = error,
-            },
-            Err(error) => {
-                last = error;
-                tokio::time::sleep(Duration::from_millis(1500 * (attempt as u64 + 1))).await;
+impl Connection {
+    /// Validate JSON locally so providers only need to return text.
+    pub(crate) async fn chat_json(&self, system: &str, user: &str) -> Result<Value> {
+        let provider = self.settings.provider;
+        let model = &self.settings.model;
+        let (path, payload) = if provider == InferenceProvider::Claude {
+            (
+                "messages",
+                json!({
+                    "model": model, "system": system, "max_tokens": 6000,
+                    "messages": [{"role": "user", "content": user}],
+                }),
+            )
+        } else {
+            let mut payload = json!({
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            });
+            if provider == InferenceProvider::DeepSeek {
+                payload["max_tokens"] = json!(6000);
+                payload["temperature"] = json!(0.2);
+                payload["response_format"] = json!({"type": "json_object"});
             }
-        }
-    }
-    Err(last)
-}
-
-async fn chat_once(messages: &[Value]) -> Result<String> {
-    let (key, base) = credential()?;
-    let model = std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
-    let payload = json!({
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-        "max_tokens": 6000,
-        "response_format": {"type": "json_object"},
-    });
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()?;
-    let mut last = anyhow!("DeepSeek request failed");
-    for attempt in 0..3 {
-        let response = client
-            .post(format!("{base}/chat/completions"))
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Content-Type", "application/json")
-            .body(payload.to_string())
-            .send()
-            .await;
-        match response {
-            Ok(response) => {
-                let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                if status.is_success() {
-                    let value: Value = serde_json::from_str(&body).map_err(|error| {
-                        LLMError(format!("unexpected DeepSeek response: {error}"))
-                    })?;
-                    let content = value
-                        .get("choices")
-                        .and_then(Value::as_array)
-                        .and_then(|choices| choices.first())
-                        .and_then(|choice| choice.get("message"))
-                        .and_then(|message| message.get("content"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    return Ok(content);
-                }
-                if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) && attempt < 2 {
-                    tokio::time::sleep(Duration::from_secs(2 * (attempt + 1))).await;
-                    last = LLMError(format!(
-                        "DeepSeek HTTP {status}: {}",
-                        body.chars().take(400).collect::<String>()
-                    ))
-                    .into();
+            ("chat/completions", payload)
+        };
+        let client = inference::client(Duration::from_secs(180))?;
+        let url = format!("{}/{path}", self.settings.base_url);
+        let mut last = anyhow!("The model did not return JSON.");
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
+            }
+            let request = self.request(
+                client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .body(payload.to_string()),
+            );
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if error.is_builder() => return Err(inference::request_error(error)),
+                Err(error) => {
+                    last = inference::request_error(error);
                     continue;
                 }
-                return Err(LLMError(format!(
-                    "DeepSeek HTTP {status}: {}",
-                    body.chars().take(400).collect::<String>()
-                ))
-                .into());
-            }
-            Err(error) => {
-                last = LLMError(format!("DeepSeek request failed: {error}")).into();
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_secs(2 * (attempt + 1))).await;
+            };
+            let status = response.status();
+            if !status.is_success() {
+                last = anyhow!(inference::status_error(status));
+                if status.as_u16() == 429 || status.is_server_error() {
+                    continue;
                 }
+                return Err(last);
+            }
+            let body = response.bytes().await.map_err(inference::request_error)?;
+            let value: Value = serde_json::from_slice(&body)
+                .map_err(|_| anyhow!("The provider returned an unreadable completion."))?;
+            let content = if provider == InferenceProvider::Claude {
+                value["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                value["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            match parse_json(&content) {
+                Ok(value) => return Ok(value),
+                Err(error) => last = error,
             }
         }
+        Err(last)
     }
-    Err(last)
 }
 
 /// Tolerate a fence, prose, and trailing content: return the first JSON object.

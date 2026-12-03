@@ -3373,12 +3373,14 @@ dependencies = [
  "chrono",
  "gpui-pre-reqwest",
  "kangaroo-core",
+ "kangaroo-protocol",
  "regex",
  "security-framework",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

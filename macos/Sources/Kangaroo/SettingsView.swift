@@ -62,10 +62,12 @@ struct SettingsShortcut {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var apiKey = ""
     @State private var recording: ShortcutAction?
     @State private var shortcutError: String?
-    @FocusState private var apiKeyFocused: Bool
+    @State private var pane: Pane = .general
+    private var palette = WorkspacePalette()
+
+    private enum Pane { case general, inference }
 
     private enum ShortcutAction: String, CaseIterable, Identifiable {
         case scan = "Scan now"
@@ -79,6 +81,21 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        TabView(selection: $pane) {
+            general
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(Pane.general)
+            InferenceSettingsView(model: model)
+                .tabItem { Label("Inference", systemImage: "sparkles") }
+                .tag(Pane.inference)
+        }
+        .frame(width: 560, height: 450)
+        .background(palette.canvas)
+        .onChange(of: pane) { _, _ in stopRecording() }
+        .onDisappear(perform: stopRecording)
+    }
+
+    private var general: some View {
         Form {
             Section("Appearance") {
                 Picker("Theme", selection: Binding(
@@ -93,28 +110,6 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-            }
-
-            Section {
-                LabeledContent("API Key") {
-                    HStack(spacing: 8) {
-                        SecureField("DeepSeek API key", text: $apiKey, prompt: Text("Enter API key"))
-                            .labelsHidden()
-                            .accessibilityLabel("DeepSeek API key")
-                            .textFieldStyle(.roundedBorder)
-                            .multilineTextAlignment(.leading)
-                            .focused($apiKeyFocused)
-                            .onSubmit(saveKey)
-                            .disabled(savingKey)
-                        Button("Save", action: saveKey)
-                            .accessibilityLabel("Save API Key")
-                            .disabled(savingKey || trimmedKey.isEmpty)
-                    }
-                }
-            } header: {
-                Text("DeepSeek")
-            } footer: {
-                providerStatus
             }
 
             Section("Keyboard Shortcuts") {
@@ -139,7 +134,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 510, height: 430)
+        .scrollContentBackground(.hidden)
         .background {
             if recording != nil {
                 ShortcutCapture(handleKey: recordKey, cancel: stopRecording)
@@ -147,54 +142,6 @@ struct SettingsView: View {
                     .accessibilityHidden(true)
             }
         }
-        .onChange(of: apiKeyFocused) { _, focused in
-            if focused { stopRecording() }
-        }
-        .onDisappear {
-            apiKey = ""
-            stopRecording()
-        }
-    }
-
-    private var trimmedKey: String {
-        apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var savingKey: Bool {
-        if case .saving = model.providerSave { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private var providerStatus: some View {
-        switch model.providerSave {
-        case .idle:
-            if model.snapshot?.briefsEnabled == true {
-                Label("API key configured", systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("A DeepSeek API key enables fit briefs for postings.")
-                    .foregroundStyle(.secondary)
-            }
-        case .saving:
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("Saving to Keychain…")
-            }
-        case .saved:
-            Label("API key saved to Keychain.", systemImage: "checkmark.circle")
-                .foregroundStyle(.green)
-        case .failed(let message):
-            Label(message, systemImage: "exclamationmark.circle")
-                .foregroundStyle(.red)
-        }
-    }
-
-    private func saveKey() {
-        guard !savingKey, !trimmedKey.isEmpty else { return }
-        stopRecording()
-        model.saveDeepSeekKey(trimmedKey)
-        apiKey = ""
     }
 
     private func shortcutRow(_ action: ShortcutAction) -> some View {
@@ -204,7 +151,6 @@ struct SettingsView: View {
                 let wasRecording = recording == action
                 stopRecording()
                 if !wasRecording {
-                    apiKeyFocused = false
                     recording = action
                 }
             }

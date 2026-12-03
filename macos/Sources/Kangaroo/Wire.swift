@@ -309,6 +309,44 @@ enum ScanState: Decodable, Equatable {
     }
 }
 
+enum InferenceProvider: String, CaseIterable, Codable, Identifiable {
+    case openRouter = "open_router"
+    case deepSeek = "deep_seek"
+    case openAI = "open_ai"
+    case claude
+    case cerebras
+    case custom
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .openRouter: "OpenRouter"
+        case .deepSeek: "DeepSeek"
+        case .openAI: "OpenAI"
+        case .claude: "Claude"
+        case .cerebras: "Cerebras"
+        case .custom: "Custom (OpenAI-compatible)"
+        }
+    }
+}
+
+struct InferenceSettings: Codable, Equatable {
+    var provider: InferenceProvider = .deepSeek
+    var baseURL = ""
+    var model = ""
+    var workspaceID = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, baseURL = "base_url", model, workspaceID = "workspace_id"
+    }
+}
+
+struct InferenceModel: Decodable, Identifiable {
+    let id: String
+    let name: String
+}
+
 struct DashboardSnapshot: Decodable {
     let livePostings: Int
     let seenCount: Int
@@ -326,6 +364,8 @@ struct DashboardSnapshot: Decodable {
     let boardFailing: Int
     let boardBroken: Int
     let settings: JSONValue
+    let inference: InferenceSettings?
+    let supportsInference: Bool?
     let profile: Profile?
     let tiers: [TierOption]
 
@@ -346,6 +386,8 @@ struct DashboardSnapshot: Decodable {
         case boardFailing = "board_failing"
         case boardBroken = "board_broken"
         case settings
+        case inference
+        case supportsInference = "supports_inference"
         case profile
         case tiers
     }
@@ -362,7 +404,8 @@ struct EventEnvelope: Decodable {
         case briefUpdated(BriefUpdate)
         case resume(Resume)
         case profileSaved(Outcome)
-        case deepSeekKeySaved(Outcome)
+        case inferenceModels(ModelCatalog)
+        case inferenceSaved(InferenceOutcome)
         case error(Failure)
         case unsupported
 
@@ -373,12 +416,23 @@ struct EventEnvelope: Decodable {
         }
         struct Resume: Decodable { let text: String? }
         struct Outcome: Decodable { let ok: Bool; let message: String? }
+        struct InferenceOutcome: Decodable {
+            let requestID: String
+            let error: String?
+            private enum CodingKeys: String, CodingKey { case requestID = "request_id", error }
+        }
+        struct ModelCatalog: Decodable {
+            let requestID: String
+            let models: [InferenceModel]
+            let error: String?
+            private enum CodingKeys: String, CodingKey { case requestID = "request_id", models, error }
+        }
         struct Failure: Decodable { let message: String; let source: String }
 
         private enum Variant: String, CodingKey {
             case dashboard = "Dashboard", postingDetail = "PostingDetail", scanStatus = "ScanStatus"
             case briefUpdated = "BriefUpdated", resume = "Resume", profileSaved = "ProfileSaved"
-            case deepSeekKeySaved = "DeepSeekKeySaved", error = "Error"
+            case inferenceModels = "InferenceModels", inferenceSaved = "InferenceSaved", error = "Error"
         }
 
         init(from decoder: Decoder) throws {
@@ -390,7 +444,8 @@ struct EventEnvelope: Decodable {
             case .briefUpdated: self = try .briefUpdated(values.decode(BriefUpdate.self, forKey: .briefUpdated))
             case .resume: self = try .resume(values.decode(Resume.self, forKey: .resume))
             case .profileSaved: self = try .profileSaved(values.decode(Outcome.self, forKey: .profileSaved))
-            case .deepSeekKeySaved: self = try .deepSeekKeySaved(values.decode(Outcome.self, forKey: .deepSeekKeySaved))
+            case .inferenceModels: self = try .inferenceModels(values.decode(ModelCatalog.self, forKey: .inferenceModels))
+            case .inferenceSaved: self = try .inferenceSaved(values.decode(InferenceOutcome.self, forKey: .inferenceSaved))
             case .error: self = try .error(values.decode(Failure.self, forKey: .error))
             case nil: self = .unsupported
             }
