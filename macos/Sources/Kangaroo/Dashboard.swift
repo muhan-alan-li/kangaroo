@@ -363,28 +363,23 @@ struct DashboardView: View {
     }
 
     private func postingPane(id: String) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Posting Details")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Close Posting Details", systemImage: "xmark") { selectedID = nil }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .help("Close Posting Details (Esc)")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            Divider()
-
+        Group {
             if let detail = model.postingDetail, detail.row.id == id {
-                DashboardPostingDetail(model: model, detail: detail)
+                DashboardPostingDetail(model: model, detail: detail) { selectedID = nil }
                     .id(id)
             } else {
-                ProgressView("Loading posting…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        PostingPaneCloseButton { selectedID = nil }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 33)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    Divider()
+                    ProgressView("Loading posting…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }

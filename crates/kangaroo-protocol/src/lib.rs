@@ -139,6 +139,16 @@ pub struct BriefDetail {
     pub payload: serde_json::Value,
 }
 
+/// Employer wording grouped by explicitly identified section.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PostingSummary {
+    pub required_qualifications: Vec<String>,
+    pub responsibilities: Vec<String>,
+    pub preferred_qualifications: Vec<String>,
+    pub work_conditions: Vec<String>,
+}
+
 /// One posting, in full, for the detail drawer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostingDetail {
@@ -157,6 +167,8 @@ pub struct PostingDetail {
     /// The cached posting text, or `None` when the source gave no text.
     pub description: Option<String>,
     pub description_source: Option<String>,
+    #[serde(default)]
+    pub summary: PostingSummary,
     pub brief: Option<BriefDetail>,
 }
 

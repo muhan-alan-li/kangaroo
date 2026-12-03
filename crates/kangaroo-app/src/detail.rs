@@ -206,6 +206,7 @@ mod tests {
             last_seen_at: Some("2026-11-13T10:00:00Z".into()),
             description: Some("  Build reliable systems.  ".into()),
             description_source: Some("cache".into()),
+            summary: Default::default(),
             brief: None,
         }
     }

@@ -163,6 +163,9 @@ fn ashby_reads_a_truncated_board() {
         first.get("url").and_then(Value::as_str),
         Some("https://jobs.ashbyhq.com/openai/8fb1615c-34bf-47c4-a1d1-b7b2f836bbd3")
     );
+    let location = kangaroo_core::pipeline::posting_location(first);
+    assert_eq!(location.country.as_deref(), Some("US"));
+    assert!(!location.remote, "Hybrid takes precedence over isRemote");
 }
 
 #[test]
@@ -339,4 +342,15 @@ fn workday_reads_a_board_page_and_rejects_an_error_body() {
     assert_eq!(posts[0].1, Some(0));
     let error = fixture("workday_board/jobs.json");
     assert!(workday::parse_posts(&error, 100_000).is_empty());
+}
+
+#[test]
+fn jobbank_detail_preserves_employer_lists() {
+    let detail = jobbank::parse_detail(
+        r#"<span property="description">&lt;h2&gt;Requirements&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;Rust&lt;/li&gt;&lt;li&gt;Go&lt;/li&gt;&lt;/ul&gt;</span>"#,
+    );
+    assert_eq!(
+        detail.description.as_deref(),
+        Some("Requirements\nRust\nGo")
+    );
 }

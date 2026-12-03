@@ -3,6 +3,33 @@ import XCTest
 @testable import Kangaroo
 
 final class ServerIntegrationTests: XCTestCase {
+    func testPostingDetailDecodesExtractedSectionsAndAcceptsAnOlderServer() throws {
+        let detail = #"""
+            {"row":{"id":"fixture","company":"Example","title":"Developer","source":"ats","has_text":true},
+             "keywords":[],"skills_have":[],"skills_gap":[],"emails":[],
+             "level_ii":false,"requires_us_work_auth":false,"below_comp_floor":false}
+            """#
+        let oldServer = try JSONDecoder().decode(PostingDetail.self, from: Data(detail.utf8))
+        XCTAssertNil(oldServer.summary)
+
+        let summary = #"""
+            ,"summary":{
+              "required_qualifications":["Bachelor’s degree or equivalent experience"],
+              "responsibilities":["Build internal tools"],
+              "preferred_qualifications":["Experience with PostgreSQL is a plus"],
+              "work_conditions":["Two days per week in the office"]
+            }}
+            """#
+        let currentServer = try JSONDecoder().decode(
+            PostingDetail.self, from: Data((detail.dropLast() + summary).utf8)
+        )
+        let sections = try XCTUnwrap(currentServer.summary)
+        XCTAssertEqual(sections.requiredQualifications, ["Bachelor’s degree or equivalent experience"])
+        XCTAssertEqual(sections.responsibilities, ["Build internal tools"])
+        XCTAssertEqual(sections.preferredQualifications, ["Experience with PostgreSQL is a plus"])
+        XCTAssertEqual(sections.workConditions, ["Two days per week in the office"])
+    }
+
     func testTableLocationUsesNormalizedFieldsAndKeepsTheOriginalAvailable() throws {
         let canada = Locale.current.localizedString(forRegionCode: "CA") ?? "CA"
         let cases: [(String, String, String?)] = [

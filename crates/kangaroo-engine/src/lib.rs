@@ -19,6 +19,7 @@ pub use kangaroo_protocol::{
 
 mod descriptions;
 mod scan;
+mod summary;
 
 pub use scan::{ScanOutcome, run as run_scan_once};
 pub mod boardstate;
@@ -601,7 +602,46 @@ async fn posting_detail(pool: &SqlitePool, posting_id: &str) -> Option<PostingDe
     .fetch_optional(pool)
     .await
     .ok()
-    .flatten()?;
+    .flatten();
+    let Some(row) = row else {
+        // Applied entries retain a snapshot even after their live posting is retired.
+        let archived = sqlx::query(
+            "SELECT a.posting_id,a.applied_at,a.snapshot_json,p.normalized_location_json
+             FROM applied a LEFT JOIN postings p ON p.id = a.posting_id WHERE a.posting_id = ?",
+        )
+        .bind(posting_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+        let posting = applied_row(&archived)?;
+        let description = sqlx::query("SELECT text,source FROM descriptions WHERE posting_id = ?")
+            .bind(posting_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        let text: Option<String> = description.as_ref().and_then(|row| row.get("text"));
+        let summary = summary::extract(text.as_deref().unwrap_or_default());
+        return Some(PostingDetail {
+            row: posting,
+            raw_id: None,
+            salary_raw: None,
+            keywords: vec![],
+            skills_have: vec![],
+            skills_gap: vec![],
+            emails: vec![],
+            level_ii: false,
+            requires_us_work_auth: false,
+            below_comp_floor: false,
+            first_seen_at: None,
+            last_seen_at: None,
+            description: text,
+            description_source: description.as_ref().and_then(|row| row.get("source")),
+            summary,
+            brief: None,
+        });
+    };
 
     let description = sqlx::query("SELECT text, source FROM descriptions WHERE posting_id = ?")
         .bind(posting_id)
@@ -633,8 +673,18 @@ async fn posting_detail(pool: &SqlitePool, posting_id: &str) -> Option<PostingDe
             .unwrap_or(Value::Null),
     });
 
+    let applied_at: Option<String> =
+        sqlx::query_scalar("SELECT applied_at FROM applied WHERE posting_id = ?")
+            .bind(posting_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let mut posting = posting_row(&row);
+    posting.applied_at = applied_at;
+    let summary = summary::extract(text.as_deref().unwrap_or_default());
     Some(PostingDetail {
-        row: posting_row(&row),
+        row: posting,
         raw_id: row.get("raw_id"),
         salary_raw: row.get("salary_raw"),
         keywords: string_list(row.get("keywords_json")),
@@ -648,6 +698,7 @@ async fn posting_detail(pool: &SqlitePool, posting_id: &str) -> Option<PostingDe
         last_seen_at: row.get("last_seen_at"),
         description: text,
         description_source: description.as_ref().and_then(|row| row.get("source")),
+        summary,
         brief,
     })
 }
@@ -1530,6 +1581,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+            sqlx::query("INSERT INTO applied(posting_id,applied_at,snapshot_json) VALUES('1111111111111111','2026-11-14T12:00:00Z','{}')")
+                .execute(&pool).await.unwrap();
             pool.close().await;
         });
 
@@ -1549,6 +1602,10 @@ mod tests {
             }
         };
         assert_eq!(detail.row.company, "Detail Co");
+        assert_eq!(
+            detail.row.applied_at.as_deref(),
+            Some("2026-11-14T12:00:00Z")
+        );
         assert_eq!(
             detail.description.as_deref(),
             Some("Build reliable systems.")

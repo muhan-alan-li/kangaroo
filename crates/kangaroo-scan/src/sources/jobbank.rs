@@ -1,7 +1,7 @@
 //! Job Bank Canada: the official local feed and the only Canadian source
 //! that carries a real posted date.
 
-use super::{Source, percent_encode, strip_tags, yaml_str, yaml_string_list};
+use super::{Source, description_text, percent_encode, strip_tags, yaml_str, yaml_string_list};
 use crate::ScanContext;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -235,7 +235,7 @@ pub fn parse_detail(page: &str) -> Detail {
     if let Some(capture) = description.captures(page) {
         // The page escapes the employer's HTML a second time, so unescape
         // before stripping tags. The saved body may also end mid-tag.
-        let text = strip_tags(&html_escape::decode_html_entities(&capture[1]));
+        let text = description_text(&html_escape::decode_html_entities(&capture[1]));
         let trailing = TRAILING.get_or_init(|| Regex::new(r"<[^>]*$").unwrap());
         let text = trailing.replace(&text, "");
         let text: String = text.trim().chars().take(6000).collect();

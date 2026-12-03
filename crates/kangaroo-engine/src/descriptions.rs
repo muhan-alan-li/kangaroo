@@ -125,7 +125,14 @@ pub async fn harvest(
             continue;
         };
         if let Some(text) = cached.get(&id) {
-            posting["description"] = Value::String(text.clone());
+            let incoming = posting
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // Retain the structured version when only one copy has line boundaries.
+            if !incoming.contains('\n') || text.contains('\n') {
+                posting["description"] = Value::String(text.clone());
+            }
             continue;
         }
         if posting
@@ -199,7 +206,7 @@ async fn fetch(ctx: &ScanContext, posting: &Value) -> Option<String> {
 }
 
 fn clean(text: &str) -> Option<String> {
-    let text = kangaroo_scan::sources::strip_tags(text);
+    let text = kangaroo_scan::sources::description_text(text);
     let text: String = text.trim().chars().take(DESC_LIMIT).collect();
     (!text.is_empty()).then_some(text)
 }
@@ -324,6 +331,19 @@ async fn fetch_ashby(ctx: &ScanContext, posting: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_preserves_html_and_plain_text_boundaries() {
+        assert_eq!(
+            clean("<h2>Requirements</h2><ul><li>Rust &amp; Go</li><li>2 years</li></ul>")
+                .as_deref(),
+            Some("Requirements\nRust & Go\n2 years")
+        );
+        assert_eq!(
+            clean("Requirements\nRust").as_deref(),
+            Some("Requirements\nRust")
+        );
+    }
 
     #[test]
     fn workday_detail_retains_each_advertised_office() {

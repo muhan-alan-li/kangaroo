@@ -215,6 +215,20 @@ struct BriefDetail: Decodable {
     }
 }
 
+struct PostingSummary: Decodable {
+    let requiredQualifications: [String]
+    let responsibilities: [String]
+    let preferredQualifications: [String]
+    let workConditions: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case requiredQualifications = "required_qualifications"
+        case responsibilities
+        case preferredQualifications = "preferred_qualifications"
+        case workConditions = "work_conditions"
+    }
+}
+
 struct PostingDetail: Decodable {
     let row: PostingRow
     let rawId: String?
@@ -230,6 +244,7 @@ struct PostingDetail: Decodable {
     let lastSeenAt: String?
     let description: String?
     let descriptionSource: String?
+    let summary: PostingSummary?
     let brief: BriefDetail?
 
     private enum CodingKeys: String, CodingKey {
@@ -247,6 +262,7 @@ struct PostingDetail: Decodable {
         case lastSeenAt = "last_seen_at"
         case description
         case descriptionSource = "description_source"
+        case summary
         case brief
     }
 }

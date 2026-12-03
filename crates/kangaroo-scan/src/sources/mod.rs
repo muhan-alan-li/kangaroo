@@ -77,6 +77,24 @@ pub(crate) fn percent_encode(text: &str) -> String {
     out
 }
 
+/// Remove HTML while retaining employer paragraph and list boundaries.
+pub fn description_text(fragment: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static BREAKS: OnceLock<Regex> = OnceLock::new();
+    let text = BREAKS
+        .get_or_init(|| {
+            Regex::new(r"(?i)</?(?:p|div|li|ul|ol|h[1-6]|br|section|article|tr)(?:\s[^>]*)?/?>")
+                .unwrap()
+        })
+        .replace_all(fragment, "\n");
+    text.lines()
+        .map(strip_tags)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Python `core.strip_tags`: remove tags, decode entities, collapse spaces.
 pub fn strip_tags(fragment: &str) -> String {
     use regex::Regex;
