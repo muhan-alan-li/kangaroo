@@ -17,6 +17,7 @@ for bundle in "$swift_bin"/Kangaroo_Kangaroo.bundle "$swift_bin"/Kangaroo_Kangar
     fi
 done
 cp assets/kangaroo-app.png "$resources/AppIcon.png"
+cp assets/kangaroo-menubar.png "$resources/KangarooMark.png"
 cat > "$resources/Credits.html" <<'CREDITS'
 <p>City and region data from <a href="https://www.geonames.org/">GeoNames</a>,
 licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.

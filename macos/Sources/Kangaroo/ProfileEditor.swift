@@ -22,6 +22,7 @@ struct ProfileEditor: View {
     @State private var showingResumePicker = false
     @State private var wizardScroll: ScrollViewProxy?
     @FocusState private var focus: Field?
+    private var palette = WorkspacePalette()
 
     private let profileLabelWidth: CGFloat = 138
 
@@ -94,6 +95,7 @@ struct ProfileEditor: View {
     private var wizard: some View {
         VStack(spacing: 16) {
             ProgressView(value: Double(step.rawValue + 1), total: Double(Step.allCases.count))
+                .tint(palette.action)
                 .accessibilityLabel("Setup progress")
                 .accessibilityValue("Step \(step.rawValue + 1) of \(Step.allCases.count)")
             HStack(spacing: 8) {
@@ -111,14 +113,16 @@ struct ProfileEditor: View {
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(step.title)
-                    .font(.title2.weight(.semibold))
-                    .padding(20)
-                    .accessibilityAddTraits(.isHeader)
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused($focus, equals: .heading)
-                Divider()
+                HStack {
+                    WorkspaceTitle(title: step.title)
+                        .focusable()
+                        .focusEffectDisabled()
+                        .focused($focus, equals: .heading)
+                    Spacer()
+                    WorkspaceMark()
+                }
+                .padding(20)
+                WorkspaceRule()
                 ScrollViewReader { proxy in
                     ScrollView {
                         fields(step)
@@ -130,8 +134,7 @@ struct ProfileEditor: View {
                 }
             }
             .frame(height: 350)
-            .background(.background, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator) }
+            .modifier(WorkspacePanel())
             HStack {
                 Button("Back") {
                     if let previous = Step(rawValue: step.rawValue - 1) { move(to: previous) }
@@ -141,6 +144,7 @@ struct ProfileEditor: View {
                 if step == .review { saveStatus }
                 Button(step == .review ? "Finish" : "Next", action: advance)
                     .buttonStyle(.borderedProminent)
+                    .tint(palette.action)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(saving || ProfileCatalog.bundled == nil)
             }
@@ -154,10 +158,10 @@ struct ProfileEditor: View {
     private func stepMarker(_ item: Step) -> some View {
         VStack(spacing: 4) {
             Text(item.rawValue + 1, format: .number)
-                .font(.caption.monospacedDigit().weight(.semibold))
+                .font(WorkspaceType.metadata.weight(.semibold))
                 .frame(width: 24, height: 24)
-                .foregroundStyle(item == step ? .primary : .secondary)
-                .background(item == step ? .tertiary : .quaternary, in: Circle())
+                .foregroundStyle(item == step ? palette.accent : palette.muted)
+                .background(item == step ? palette.selection : palette.recessed, in: Circle())
             Text(item.title)
                 .font(.caption.weight(item == step ? .semibold : .regular))
                 .foregroundStyle(item == step ? .primary : .secondary)
@@ -169,10 +173,8 @@ struct ProfileEditor: View {
 
     private var profile: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Profile")
-                .font(.title2.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            profileTabs
+            WorkspaceTitle(title: "Profile")
+            profileTabs.modifier(WorkspacePanel())
             HStack {
                 Button("Walk through setup", action: model.walkThroughSetup)
                     .disabled(saving)
@@ -180,15 +182,16 @@ struct ProfileEditor: View {
                 saveStatus
                 Button("Save", action: save)
                     .buttonStyle(.borderedProminent)
+                    .tint(palette.action)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(draft == baseline || saving || ProfileCatalog.bundled == nil)
             }
         }
-        .padding(20)
-        .frame(maxWidth: 760)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(DashboardPane())
-        .padding(10)
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 808)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var profileTabs: some View {
@@ -201,16 +204,15 @@ struct ProfileEditor: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.recessed)
+
+            WorkspaceRule()
 
             profileFields(profileTab)
                 .id(profileTab)
-        }
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.separator.opacity(0.5))
-                .allowsHitTesting(false)
         }
     }
 

@@ -20,6 +20,29 @@ socket contract against an isolated Rust server. The native app targets macOS 14
 The GPUI code under `crates/kangaroo-app` is a migration reference and can be built with
 `make legacy-app`. The Rust scan, scheduling, SQLite and brief engines remain the backend.
 
+### Visual design
+
+- Notion builds its identity with bold headlines, approachable illustration, and the idea
+  of a workspace made from simple building blocks. Kangaroo gives posting details a
+  document-like hierarchy and uses its own kangaroo mark. [Notion home](https://www.notion.com/)
+  · [Notion's campaign design](https://www.notion.com/blog/the-thinking-behind-our-latest-brand-campaign)
+- Linear's interface refresh gives the work area priority with muted navigation and
+  predictable placement for controls. Kangaroo keeps its stage counts in a quiet sidebar
+  and gives search and location a consistent position across the pipeline. [Linear home](https://linear.app/)
+  · [Linear's interface refresh](https://linear.app/now/behind-the-latest-design-refresh)
+  · [Linear brand guidelines](https://linear.app/brand)
+- Vercel's Geist organizes surfaces, borders, text contrast, and numeric typography into
+  a consistent system. Kangaroo uses fine table rules, aligned health metrics, and
+  tabular figures for counts and dates. [Vercel home](https://vercel.com/home)
+  · [Geist color roles](https://vercel.com/geist/colors)
+  · [Geist typography](https://vercel.com/geist/typography)
+
+Kangaroo uses cool grays in light mode and graphite in dark mode, with a teal accent
+for the mark and primary workflow actions. A single workspace surface contains a compact
+toolbar, the posting list and the detail pane. Native system typography gives posting
+titles priority and keeps metadata quiet. The same palette carries through Health,
+Profile, setup, and Settings.
+
 ## Crates
 
 | Crate | Duty | Tests |

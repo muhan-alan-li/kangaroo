@@ -68,10 +68,13 @@ struct DashboardView: View {
     @State private var markedIDs: Set<String> = []
     @State private var newestFirst = true
     @State private var page = 0
+    @State private var hoveredSection: DashboardSection?
     @FocusState private var searchFocused: Bool
     @FocusState private var locationSearchFocused: Bool
+    private var palette = WorkspacePalette()
 
-    private let postingRowHeight: CGFloat = 40
+    private let columnHeaderHeight: CGFloat = 33
+    private let paginationHeight: CGFloat = 32
 
     private static var initialSection: DashboardSection {
         let arguments = ProcessInfo.processInfo.arguments
@@ -153,6 +156,7 @@ struct DashboardView: View {
                 navigation
             }
         }
+        .background(palette.canvas)
         .onChange(of: model.snapshot != nil, initial: true) { _, hasSnapshot in
             guard hasSnapshot, forceSetupOnLaunch else { return }
             model.walkThroughSetup()
@@ -191,31 +195,13 @@ struct DashboardView: View {
     }
 
     private var navigation: some View {
-        HStack(spacing: 0) {
-            navigationSidebar
-                .frame(width: 180)
-                .background(.regularMaterial)
-            Divider()
-            Group {
-                switch activeSection {
-                case .postings, .shortlist, .applied: pipeline
-                case .health: DashboardHealthView(model: model)
-                case .profile: ProfileEditor(model: model, onboarding: false)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if case .disconnected(let reason) = model.connection {
-                    HStack {
-                        Label(reason, systemImage: "exclamationmark.circle")
-                            .font(.callout)
-                        Spacer()
-                        Button("Reconnect", action: model.refresh)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.bar)
-                }
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                navigationSidebar
+                    .frame(width: geometry.size.width < 980 ? 154 : 182)
+                workspace
+                    .modifier(WorkspacePanel())
+                    .padding([.top, .trailing, .bottom], 8)
             }
         }
         .onChange(of: section) {
@@ -227,6 +213,30 @@ struct DashboardView: View {
         .onChange(of: newestFirst) { page = 0 }
         .onChange(of: model.snapshot?.open.map(\.id)) { _, open in
             markedIDs.formIntersection(open ?? [])
+        }
+    }
+
+    private var workspace: some View {
+        Group {
+            switch activeSection {
+            case .postings, .shortlist, .applied: pipeline
+            case .health: DashboardHealthView(model: model)
+            case .profile: ProfileEditor(model: model, onboarding: false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if case .disconnected(let reason) = model.connection {
+                HStack {
+                    Label(reason, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                    Spacer()
+                    Button("Reconnect", action: model.refresh)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(palette.recessed)
+            }
         }
     }
 
@@ -251,25 +261,31 @@ struct DashboardView: View {
         }
     }
 
-    /// The pipeline and system destinations are tabs. The active tab carries a
-    /// glass capsule, the one functional element in the sidebar that gets the
-    /// material — everything else stays plain so content keeps the focus.
     private var navigationSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                WorkspaceMark()
+                Text("Kangaroo")
+                    .font(.callout.weight(.semibold))
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 20)
+            .accessibilityElement(children: .combine)
+
             sidebarHeading("Pipeline")
             ForEach([DashboardSection.postings, .shortlist, .applied]) { item in
                 sidebarTab(item)
             }
             sidebarHeading("System")
-                .padding(.top, 18)
+                .padding(.top, 20)
             ForEach([DashboardSection.health, .profile]) { item in
                 sidebarTab(item)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         // The window controls occupy the top of the sidebar in the full-height layout.
-        .padding(.top, 40)
+        .padding(.top, 46)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -277,52 +293,52 @@ struct DashboardView: View {
     private func sidebarHeading(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
+            .foregroundStyle(palette.muted)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
             .accessibilityAddTraits(.isHeader)
     }
 
-    @ViewBuilder
     private func sidebarTab(_ item: DashboardSection) -> some View {
         let selected = activeSection == item
-        Button {
-            withAnimation(.smooth(duration: 0.2)) { section = item }
+        let count = item.rows(from: model.snapshot).count
+        return Button {
+            section = item
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: item.icon)
-                    .frame(width: 18)
-                Text(item.rawValue)
+            HStack(spacing: 0) {
+                HStack(spacing: 9) {
+                    Image(systemName: item.icon)
+                        .foregroundStyle(selected ? .primary : palette.muted)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(item.rawValue)
+                        .fontWeight(selected ? .semibold : .regular)
+                        .lineLimit(1)
+                }
                 if item.isPipeline {
-                    Spacer(minLength: 4)
-                    Text(item.rows(from: model.snapshot).count, format: .number)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 7)
+                    Text(count, format: .number)
+                        .font(WorkspaceType.metadata)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? palette.selection : hoveredSection == item ? palette.hover : .clear,
+                        in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
-            .background {
-                if selected { tabSelection }
-            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(item.rawValue)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private var tabSelection: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        if #available(macOS 26.0, *) {
-            shape
-                .fill(Color.clear)
-                .glassEffect(.regular.interactive(), in: shape)
-        } else {
-            shape.fill(Color.accentColor.opacity(0.14))
+        .onHover { inside in
+            if inside { hoveredSection = item }
+            else if hoveredSection == item { hoveredSection = nil }
         }
+        .accessibilityLabel(item.rawValue)
+        .accessibilityValue(item.isPipeline ? count.formatted() : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var scanStatus: some View {
@@ -343,23 +359,23 @@ struct DashboardView: View {
 
     private var pipeline: some View {
         GeometryReader { geometry in
-            let detailWidth = min(420, max(260, geometry.size.width * 0.36))
-            let tableWidth = selectedID == nil ? geometry.size.width : geometry.size.width - detailWidth - 10
-            HStack(spacing: 10) {
-                pipelineContent(compact: tableWidth < 440)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .modifier(DashboardPane())
-                if let selectedID {
-                    postingPane(id: selectedID)
-                        .frame(width: detailWidth)
-                        .frame(maxHeight: .infinity)
-                        .modifier(DashboardPane())
+            let detailWidth = min(430, max(276, geometry.size.width * 0.37))
+            let tableWidth = geometry.size.width - (selectedID == nil ? 0 : detailWidth + 1)
+            VStack(spacing: 0) {
+                pipelineControls
+                WorkspaceRule()
+                HStack(spacing: 0) {
+                    pipelineContent(compact: tableWidth < 520)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let selectedID {
+                        WorkspaceRule(vertical: true)
+                        postingPane(id: selectedID)
+                            .frame(width: detailWidth)
+                            .frame(maxHeight: .infinity)
+                    }
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func postingPane(id: String) -> some View {
@@ -374,9 +390,9 @@ struct DashboardView: View {
                         PostingPaneCloseButton { selectedID = nil }
                     }
                     .padding(.horizontal, 14)
-                    .frame(height: 33)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    Divider()
+                    .frame(height: columnHeaderHeight)
+                    .background(palette.recessed)
+                    WorkspaceRule()
                     ProgressView("Loading posting…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -386,45 +402,46 @@ struct DashboardView: View {
 
     private func pipelineContent(compact: Bool) -> some View {
         VStack(spacing: 0) {
-            pipelineControls(compact: compact)
-            Divider()
             results(compact: compact)
             if let message = model.message {
-                Divider()
+                WorkspaceRule()
                 Text(message)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
             if activeSection == .postings || hasScanStatus {
-                Divider()
+                WorkspaceRule()
                 statusBar
             }
         }
     }
 
-    private func pipelineControls(compact: Bool) -> some View {
-        let layout = compact ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+    private var pipelineControls: some View {
+        HStack(spacing: 8) {
+            WorkspaceTitle(title: activeSection.rawValue)
+            Spacer(minLength: 12)
             searchField
-                .frame(maxWidth: compact ? .infinity : 360)
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                locationFilter
-                scanButton
-                    .buttonStyle(.borderedProminent)
-            }
+                .frame(minWidth: 138, maxWidth: 264)
+            locationFilter
+                .buttonStyle(.bordered)
+                .frame(maxWidth: 200, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+            scanButton
+                .buttonStyle(.bordered)
+                .fixedSize()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .controlSize(.regular)
+        .padding(.horizontal, 14)
+        .frame(height: 50)
     }
 
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .accessibilityHidden(true)
             TextField("Search postings", text: $searchText)
                 .textFieldStyle(.plain)
@@ -439,9 +456,15 @@ struct DashboardView: View {
                 .foregroundStyle(.secondary)
             }
         }
+        .font(.callout)
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+        .frame(height: 25)
+        .background(palette.recessed, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(searchFocused ? palette.accent : palette.rule)
+                .allowsHitTesting(false)
+        }
         .onTapGesture { searchFocused = true }
     }
 
@@ -453,9 +476,8 @@ struct DashboardView: View {
             Label(locationSelection?.label ?? "All Locations",
                   systemImage: locationSelection == nil ? "mappin" : "mappin.circle.fill")
                 .lineLimit(1)
-                .foregroundStyle(locationSelection == nil ? Color.primary : Color.accentColor)
+                .foregroundStyle(locationSelection == nil ? .primary : palette.accent)
         }
-        .buttonStyle(.bordered)
         .help(locationSelection.map { "Filtering by \($0.label)" } ?? "Filter by location")
         .popover(isPresented: $showsLocationFilter, arrowEdge: .bottom) {
             locationChoices
@@ -495,6 +517,7 @@ struct DashboardView: View {
         }
         .padding(12)
         .frame(width: 320, height: terms.isEmpty ? nil : 320)
+        .background(palette.surface)
     }
 
     @ViewBuilder
@@ -528,8 +551,9 @@ struct DashboardView: View {
 
     private func results(compact: Bool) -> some View {
         GeometryReader { geometry in
-            // Reserve space for column headers and pagination.
-            let pageSize = max(1, Int((geometry.size.height - 68) / postingRowHeight))
+            let rowHeight: CGFloat = compact ? 40 : 34
+            let rowSpace = geometry.size.height - columnHeaderHeight - paginationHeight - 2
+            let pageSize = max(1, Int(rowSpace / rowHeight))
             let rows = filteredRows
             let pageCount = max(1, (rows.count + pageSize - 1) / pageSize)
             let currentPage = min(page, pageCount - 1)
@@ -540,8 +564,8 @@ struct DashboardView: View {
                     emptyResults
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    table(pageRows, width: geometry.size.width, compact: compact)
-                    Divider()
+                    table(pageRows, width: geometry.size.width, rowHeight: rowHeight, compact: compact)
+                    WorkspaceRule()
                     pagination(firstIndex: firstIndex, visibleCount: pageRows.count, total: rows.count,
                                current: currentPage, pageCount: pageCount)
                 }
@@ -568,12 +592,20 @@ struct DashboardView: View {
         }
     }
 
-    private func table(_ rows: [PostingRow], width: CGFloat, compact: Bool) -> some View {
+    private func table(_ rows: [PostingRow], width: CGFloat, rowHeight: CGFloat, compact: Bool) -> some View {
         let columns = PostingColumnLayout(width: width, compact: compact, showsSelection: activeSection == .postings)
         return VStack(spacing: 0) {
             postingLine(
                 columns,
-                select: Text("Select"),
+                select: Group {
+                    if compact {
+                        Image(systemName: "checkmark.square")
+                            .accessibilityLabel("Select")
+                            .help("Select postings for a brief")
+                    } else {
+                        Text("Select")
+                    }
+                },
                 date: Button {
                     newestFirst.toggle()
                 } label: {
@@ -588,12 +620,13 @@ struct DashboardView: View {
                 company: Text("Company")
             )
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .frame(height: 32)
-            .padding(.horizontal, 8)
+            .foregroundStyle(palette.muted)
+            .padding(.horizontal, 8) // Match the plain list's outer row inset.
+            .frame(height: columnHeaderHeight)
+            .background(palette.recessed)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Posting columns")
-            Divider()
+            WorkspaceRule()
 
             List(rows, selection: $selectedID) { row in
                 let location = row.normalizedLocationText ?? "—"
@@ -604,20 +637,30 @@ struct DashboardView: View {
                     }
                     .toggleStyle(.checkbox)
                     .labelsHidden(),
-                    date: Text(dashboardPostingDate(row.posted)).monospacedDigit().foregroundStyle(.secondary),
-                    location: Text(location).foregroundStyle(.secondary).help(row.locationTooltip ?? location),
-                    title: Text(row.title).fontWeight(.semibold).help(row.title),
-                    company: Text(row.company).foregroundStyle(.secondary).help(row.company)
+                    date: Text(dashboardPostingDate(row.posted))
+                        .font(WorkspaceType.metadata)
+                        .foregroundStyle(palette.muted),
+                    location: Text(location).foregroundStyle(palette.muted).help(row.locationTooltip ?? location),
+                    title: Text(row.title).fontWeight(.medium).lineLimit(compact ? 2 : 1).help(row.title),
+                    company: Text(row.company).foregroundStyle(palette.muted).help(row.company)
                 )
                 .font(.callout)
-                .frame(height: postingRowHeight)
+                .frame(height: rowHeight)
                 .contentShape(Rectangle())
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
+                .listRowBackground(
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        WorkspaceRule().padding(.horizontal, columns.inset)
+                    }
+                    .allowsHitTesting(false)
+                )
                 .tag(row.id)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .tint(palette.muted)
         }
     }
 
@@ -627,38 +670,36 @@ struct DashboardView: View {
     ) -> some View {
         HStack(spacing: columns.spacing) {
             if columns.showsSelection {
-                select.frame(width: 38, alignment: .leading)
+                select.lineLimit(1).frame(width: columns.selection, alignment: .leading)
             }
-            date.frame(width: columns.date, alignment: .leading)
-            location.frame(width: columns.location, alignment: .leading)
+            date.lineLimit(1).frame(width: columns.date, alignment: .leading)
+            location.lineLimit(1).frame(width: columns.location, alignment: .leading)
             title.frame(maxWidth: .infinity, alignment: .leading)
-            company.frame(width: columns.company, alignment: .leading)
+            company.lineLimit(1).frame(width: columns.company, alignment: .leading)
         }
-        .lineLimit(1)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, columns.inset)
     }
 
     private func pagination(firstIndex: Int, visibleCount: Int, total: Int, current: Int, pageCount: Int) -> some View {
         HStack {
             Text("\(firstIndex + 1)–\(firstIndex + visibleCount) of \(total)")
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .font(WorkspaceType.metadata)
+                .foregroundStyle(palette.muted)
             Spacer()
             if pageCount > 1 {
                 Button("Previous Page", systemImage: "chevron.left") { page = current - 1 }
                     .disabled(current == 0)
                 Text("Page \(current + 1) of \(pageCount)")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .font(WorkspaceType.metadata)
+                    .foregroundStyle(palette.muted)
                 Button("Next Page", systemImage: "chevron.right") { page = current + 1 }
                     .disabled(current + 1 >= pageCount)
             }
         }
         .labelStyle(.iconOnly)
-        .font(.callout)
         .controlSize(.small)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 16)
+        .frame(height: paginationHeight)
     }
 
     private var statusBar: some View {
@@ -667,13 +708,13 @@ struct DashboardView: View {
                 Text("Add a DeepSeek API key in Settings to generate briefs.")
             }
             HStack {
-                scanStatus.lineLimit(1)
+                scanStatus.font(WorkspaceType.metadata).lineLimit(1)
                 Spacer(minLength: 8)
                 if activeSection == .postings { briefControls.fixedSize() }
             }
         }
         .font(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.muted)
         .controlSize(.small)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -682,7 +723,7 @@ struct DashboardView: View {
     private var briefControls: some View {
         let count = markedOpenIDs.count
         return HStack(spacing: 8) {
-            if count > 0 { Text("\(count) selected").monospacedDigit() }
+            if count > 0 { Text("\(count) selected").font(WorkspaceType.metadata) }
             Button("Select All") { markedIDs.formUnion(filteredRows.map(\.id)) }
                 .disabled(filteredRows.isEmpty)
             Button("Clear") { markedIDs.removeAll() }
@@ -692,6 +733,7 @@ struct DashboardView: View {
                 markedIDs.removeAll()
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.action)
             .disabled(count == 0 || !isConnected || model.snapshot?.briefsEnabled != true)
             .help(model.snapshot?.briefsEnabled == true ? "Generate briefs for the selected postings" : "Add a DeepSeek API key in Settings to generate briefs")
         }
@@ -719,28 +761,17 @@ struct DashboardView: View {
     }
 }
 
-struct DashboardPane: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12)
-        content
-            .background(Color(nsColor: .controlBackgroundColor), in: shape)
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-    }
-}
-
 private struct PostingColumnLayout {
     let width: CGFloat
     let compact: Bool
     let showsSelection: Bool
 
-    var spacing: CGFloat { compact ? 10 : 16 }
-    var date: CGFloat { compact ? 58 : 108 }
-    var location: CGFloat { compact ? 62 : min(170, width * 0.18) }
-    var company: CGFloat { compact ? 62 : min(200, width * 0.20) }
+    var inset: CGFloat { compact ? 10 : 16 }
+    var spacing: CGFloat { compact ? 8 : 14 }
+    var selection: CGFloat { compact ? 20 : 38 }
+    var date: CGFloat { compact ? 63 : 82 }
+    var location: CGFloat { compact ? 84 : min(230, width * 0.205) }
+    var company: CGFloat { compact ? 64 : min(155, width * 0.145) }
 }
 
 private struct PostingSortLabelStyle: LabelStyle {

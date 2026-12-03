@@ -4,6 +4,7 @@ struct DashboardPostingDetail: View {
     @ObservedObject var model: AppModel
     let detail: PostingDetail
     let close: () -> Void
+    private var palette = WorkspacePalette()
     @State private var selectedTab = DetailTab.posting
     @State private var locationsExpanded = false
 
@@ -52,12 +53,12 @@ struct DashboardPostingDetail: View {
             .controlSize(.small)
             .padding(.horizontal, 14)
             .frame(height: 33)
-            .background(Color(nsColor: .controlBackgroundColor))
-            Divider()
+            .background(palette.recessed)
+            WorkspaceRule()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
-                    Divider()
+                    WorkspaceRule()
                     if selectedTab == .posting { postingContent } else { briefContent }
                 }
                 .font(.callout)
@@ -67,7 +68,7 @@ struct DashboardPostingDetail: View {
                 .padding(.vertical, 18)
             }
             .id(selectedTab)
-            Divider()
+            WorkspaceRule()
             applicationActions
         }
         .accessibilityElement(children: .contain)
@@ -77,7 +78,7 @@ struct DashboardPostingDetail: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(row.title)
-                .font(.title2.weight(.semibold))
+                .font(WorkspaceType.detailTitle)
                 .accessibilityAddTraits(.isHeader)
                 .fixedSize(horizontal: false, vertical: true)
             if !row.company.isEmpty {
@@ -102,9 +103,9 @@ struct DashboardPostingDetail: View {
                             }
                         }
                     } label: { Text(locationHeading) }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                 } else {
-                    Text(locationHeading).foregroundStyle(.secondary)
+                    Text(locationHeading).foregroundStyle(palette.muted)
                         .help(row.locationTooltip ?? locationHeading)
                 }
             }
@@ -114,14 +115,14 @@ struct DashboardPostingDetail: View {
                     HStack(spacing: 12) { dates }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 4) { dates }
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(WorkspaceType.metadata)
+                .foregroundStyle(palette.muted)
             }
             if row.appliedAt != nil {
                 Label("Applied", systemImage: "checkmark.circle")
-                    .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+                    .font(.caption.weight(.medium)).foregroundStyle(palette.accent)
                     .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                    .background(palette.selection, in: RoundedRectangle(cornerRadius: 4))
             }
         }
     }
@@ -194,13 +195,13 @@ struct DashboardPostingDetail: View {
             Spacer(minLength: 0)
             if let listingURL {
                 Link(destination: listingURL) { Label("Open Posting", systemImage: "arrow.up.right") }
-                    .buttonStyle(.borderedProminent).fixedSize()
+                    .buttonStyle(.borderedProminent).tint(palette.action).fixedSize()
             }
         }
         .controlSize(.small)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(palette.surface)
     }
 
     private var briefButton: some View {
@@ -218,7 +219,7 @@ struct DashboardPostingDetail: View {
                 Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text("•").foregroundStyle(palette.muted).accessibilityHidden(true)
                         Text(item).lineSpacing(2).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -241,7 +242,7 @@ struct DashboardPostingDetail: View {
         return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
             ForEach(values, id: \.0) { label, value in
                 GridRow(alignment: .firstTextBaseline) {
-                    Text(label).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
+                    Text(label).foregroundStyle(palette.muted).fixedSize(horizontal: true, vertical: false)
                     Text(value).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
@@ -265,6 +266,7 @@ struct PostingPaneCloseButton: View {
 private struct DashboardBrief: View {
     let brief: BriefDetail
     let flags: [String]
+    private var palette = WorkspacePalette()
 
     private var payload: JSONValue { brief.payload }
     private var tailoring: JSONValue? { payload["tailoring"] }
@@ -272,8 +274,8 @@ private struct DashboardBrief: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(status)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(WorkspaceType.metadata)
+                .foregroundStyle(palette.muted)
             if let verdict = string(payload["verdict"]) { Text(verdict).fontWeight(.medium) }
             let skills = strings(payload["key_skills"])
             if !skills.isEmpty { LabeledContent("Key skills", value: skills.joined(separator: ", ")) }
