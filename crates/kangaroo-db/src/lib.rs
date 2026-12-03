@@ -39,6 +39,47 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
 }
 
 pub async fn migrate(pool: &SqlitePool) -> Result<()> {
-    sqlx::migrate!("../../migrations").run(pool).await?;
+    MIGRATIONS.run(pool).await?;
     Ok(())
+}
+
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::migrate::Migrate;
+
+    #[tokio::test]
+    async fn upgrades_existing_postings_with_normalized_location_columns() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            conn.ensure_migrations_table().await.unwrap();
+            for migration in MIGRATIONS.iter().filter(|m| m.version <= 3) {
+                conn.apply(migration).await.unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO postings(id, source, company, title, location, first_seen_at, last_seen_at)
+                 VALUES ('existing', 'fixture', 'Company', 'Engineer', 'Vancouver, BC', '2026-11-24', '2026-11-24')",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        migrate(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+
+        let posting: (String, Option<String>, i64, String) = sqlx::query_as(
+            "SELECT location, norm_city, norm_remote, norm_confidence FROM postings WHERE id = 'existing'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(posting, ("Vancouver, BC".into(), None, 0, "unknown".into()));
+    }
 }

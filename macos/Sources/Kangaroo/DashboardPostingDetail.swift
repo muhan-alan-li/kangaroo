@@ -88,7 +88,7 @@ struct DashboardPostingDetail: View {
             Text(row.title)
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text([row.company, row.location].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            Text([row.company, row.normalizedLocationText ?? row.location].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
             if row.appliedAt != nil {
                 Label("Applied", systemImage: "checkmark.circle")

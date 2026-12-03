@@ -133,8 +133,8 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 println!(
-                    "collected={} matched={} sources={:?}",
-                    outcome.collected, outcome.matched, outcome.per_source
+                    "collected={} matched={} duplicates={} sources={:?}",
+                    outcome.collected, outcome.matched, outcome.duplicates, outcome.per_source
                 );
                 println!("seconds={:?}", outcome.source_seconds);
                 println!("tiers={:?}", outcome.tier_counts);

@@ -61,12 +61,15 @@ struct DashboardView: View {
     @State private var forceSetupOnLaunch = DashboardView.hasSetupPreview
     @State private var openFirstOnLaunch = ProcessInfo.processInfo.arguments.contains("--open-first")
     @State private var searchText = ""
-    @State private var tierFilter: String?
+    @State private var locationSelection: PostingLocationFilter?
+    @State private var showsLocationFilter = false
+    @State private var locationQuery = ""
     @State private var selectedID: String?
     @State private var markedIDs: Set<String> = []
     @State private var newestFirst = true
     @State private var page = 0
     @FocusState private var searchFocused: Bool
+    @FocusState private var locationSearchFocused: Bool
 
     private let postingRowHeight: CGFloat = 40
 
@@ -115,9 +118,10 @@ struct DashboardView: View {
         let terms = searchText.split(whereSeparator: \.isWhitespace)
         let labels = tierLabels
         let rows = activeSection.rows(from: model.snapshot).filter { row in
-            guard tierFilter == nil || tierFilter == row.tier else { return false }
+            guard locationSelection?.matches(row) ?? true else { return false }
             guard !terms.isEmpty else { return true }
-            let fields = [row.title, row.company, row.location, row.tier.flatMap { labels[$0] }].compactMap { $0 }
+            let fields = [row.title, row.company, row.normalizedLocationText, row.location, row.tier.flatMap { labels[$0] }]
+                .compactMap { $0 }
             return terms.allSatisfy { term in
                 fields.contains { $0.localizedStandardContains(String(term)) }
             }
@@ -219,11 +223,8 @@ struct DashboardView: View {
             selectedID = nil
         }
         .onChange(of: searchText) { filtersChanged() }
-        .onChange(of: tierFilter) { filtersChanged() }
+        .onChange(of: locationSelection) { filtersChanged() }
         .onChange(of: newestFirst) { page = 0 }
-        .onChange(of: tiers.map(\.key)) { _, keys in
-            if let tierFilter, !keys.contains(tierFilter) { self.tierFilter = nil }
-        }
         .onChange(of: model.snapshot?.open.map(\.id)) { _, open in
             markedIDs.formIntersection(open ?? [])
         }
@@ -450,19 +451,84 @@ struct DashboardView: View {
     }
 
     private var locationFilter: some View {
-        let selectedTier = tiers.first { $0.key == tierFilter }
-        return Menu {
-            Picker("Location", selection: $tierFilter) {
-                Text("All Locations").tag(nil as String?)
-                ForEach(tiers, id: \.key) { tier in Text(tier.label).tag(Optional(tier.key)) }
-            }
-            .pickerStyle(.inline)
+        Button {
+            locationQuery = ""
+            showsLocationFilter.toggle()
         } label: {
-            Label(selectedTier?.label ?? "All Locations",
-                  systemImage: selectedTier == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+            Label(locationSelection?.label ?? "All Locations",
+                  systemImage: locationSelection == nil ? "mappin" : "mappin.circle.fill")
+                .lineLimit(1)
+                .foregroundStyle(locationSelection == nil ? Color.primary : Color.accentColor)
         }
-        .fixedSize()
-        .help(selectedTier.map { "Filtering by \($0.label)" } ?? "Filter by location")
+        .buttonStyle(.bordered)
+        .help(locationSelection.map { "Filtering by \($0.label)" } ?? "Filter by location")
+        .popover(isPresented: $showsLocationFilter, arrowEdge: .bottom) {
+            locationChoices
+        }
+    }
+
+    private var locationChoices: some View {
+        let terms = locationQuery.split(whereSeparator: \.isWhitespace)
+        let available = terms.isEmpty ? [] : Set(activeSection.rows(from: model.snapshot).flatMap {
+            $0.normalizedLocation?.filters ?? []
+        })
+        let matching = available.filter { option in
+            terms.allSatisfy { option.label.localizedStandardContains(String($0)) }
+        }
+        .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 8) {
+            TextField("Search locations", text: $locationQuery)
+                .focused($locationSearchFocused)
+                .onAppear { locationSearchFocused = true }
+                .onSubmit { if matching.count == 1 { selectLocation(matching.first) } }
+            if locationSelection != nil {
+                Button("Clear Location Filter") { selectLocation(nil) }
+            }
+            if !terms.isEmpty {
+                List {
+                    if matching.contains(.remote) { locationChoice(.remote) }
+                    ForEach(PostingLocationFilter.Group.allCases, id: \.self) { group in
+                        locationSection(group.rawValue, options: matching.filter { $0.group == group })
+                    }
+                    if matching.isEmpty {
+                        Text("No matching locations").foregroundStyle(.secondary)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .padding(12)
+        .frame(width: 320, height: terms.isEmpty ? nil : 320)
+    }
+
+    @ViewBuilder
+    private func locationSection(_ title: String, options: [PostingLocationFilter]) -> some View {
+        if !options.isEmpty {
+            Section(title) {
+                ForEach(options, id: \.self) { locationChoice($0) }
+            }
+        }
+    }
+
+    private func locationChoice(_ option: PostingLocationFilter) -> some View {
+        Button { selectLocation(option) } label: {
+            HStack {
+                Text(option.label)
+                Spacer()
+                if option == locationSelection {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(option == locationSelection ? .isSelected : [])
+    }
+
+    private func selectLocation(_ option: PostingLocationFilter?) {
+        locationSelection = option
+        showsLocationFilter = false
     }
 
     private func results(compact: Bool) -> some View {
@@ -491,13 +557,13 @@ struct DashboardView: View {
 
     private var emptyResults: some View {
         Group {
-            if tierFilter != nil || searchText.contains(where: { !$0.isWhitespace }) {
+            if locationSelection != nil || searchText.contains(where: { !$0.isWhitespace }) {
                 ContentUnavailableView {
                     Label("No Matching Postings", systemImage: "line.3.horizontal.decrease.circle")
                 } actions: {
                     Button("Clear Filters") {
                         searchText = ""
-                        tierFilter = nil
+                        locationSelection = nil
                     }
                 }
             } else {
@@ -509,7 +575,6 @@ struct DashboardView: View {
 
     private func table(_ rows: [PostingRow], width: CGFloat, compact: Bool) -> some View {
         let columns = PostingColumnLayout(width: width, compact: compact, showsSelection: activeSection == .postings)
-        let labels = tierLabels
         return VStack(spacing: 0) {
             postingLine(
                 columns,
@@ -536,7 +601,7 @@ struct DashboardView: View {
             Divider()
 
             List(rows, selection: $selectedID) { row in
-                let location = row.tier.map { labels[$0] ?? $0 } ?? row.location ?? "—"
+                let location = row.normalizedLocationText ?? "—"
                 postingLine(
                     columns,
                     select: Toggle(isOn: markBinding(row.id)) {
@@ -545,7 +610,7 @@ struct DashboardView: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden(),
                     date: Text(dashboardPostingDate(row.posted)).monospacedDigit().foregroundStyle(.secondary),
-                    location: Text(location).foregroundStyle(.secondary).help(location),
+                    location: Text(location).foregroundStyle(.secondary).help(row.locationTooltip ?? location),
                     title: Text(row.title).fontWeight(.semibold).help(row.title),
                     company: Text(row.company).foregroundStyle(.secondary).help(row.company)
                 )

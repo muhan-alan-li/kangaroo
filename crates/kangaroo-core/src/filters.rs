@@ -190,17 +190,55 @@ pub fn tier_lookup(f: &Value) -> Vec<Tier> {
         .collect()
 }
 pub fn location_matches(location: Option<&str>, f: &Value) -> (bool, String, Option<String>) {
+    let normalized = crate::locations::normalize(location.unwrap_or(""));
+    location_matches_normalized(location, &normalized, f)
+}
+
+pub(crate) fn location_matches_normalized(
+    location: Option<&str>,
+    normalized: &crate::locations::Normalized,
+    f: &Value,
+) -> (bool, String, Option<String>) {
+    if !normalized.alternatives.is_empty() {
+        let tiers = tier_lookup(f);
+        return normalized
+            .alternatives
+            .iter()
+            .map(|alternative| {
+                location_matches_normalized(Some(&alternative.raw), &alternative.location, f)
+            })
+            .filter(|(accepted, _, _)| *accepted)
+            .min_by_key(|(_, _, tier)| {
+                tiers
+                    .iter()
+                    .position(|row| Some(&row.0) == tier.as_ref())
+                    .unwrap_or(tiers.len())
+            })
+            .unwrap_or_else(|| (false, "location-rejected".into(), None));
+    }
     let loc = location.unwrap_or("").trim();
+    if normalized.remote {
+        return remote_match(normalized, f);
+    }
     if loc.is_empty() {
         return (false, "unknown".into(), None);
     }
-    // A candidate who declared relocation accepts any real location. Remote
-    // strings are still handled by the remote rules below.
+    if normalized
+        .country
+        .as_deref()
+        .is_some_and(|code| !matches!(code, "CA" | "US"))
+    {
+        return (false, "location-rejected".into(), None);
+    }
     if get(f, "accept_any_location").and_then(Value::as_bool) == Some(true) {
         return (true, "local".into(), None);
     }
-    let low = loc.to_lowercase();
-    let (ca, us) = region_signals(loc);
+    let low = normalized
+        .city
+        .as_deref()
+        .map(str::to_owned)
+        .unwrap_or_else(|| loc.to_lowercase());
+    let (ca, us) = location_country_signals(loc, normalized);
     let wrong = us && !ca;
     for (name, _, country, _, _, cities, amb) in tier_lookup(f) {
         for city in cities {
@@ -231,67 +269,79 @@ pub fn location_matches(location: Option<&str>, f: &Value) -> (bool, String, Opt
             }
         }
     }
-    let r = get(f, "remote");
-    let remote = r
-        .and_then(|x| x.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    if remote
-        && Regex::new(r"\b(remote|anywhere|wfh)\b")
-            .unwrap()
-            .is_match(&low)
-    {
-        let countries: Vec<_> = strings(r.and_then(|x| x.get("accept_countries")))
-            .into_iter()
-            .map(|s| s.to_lowercase())
-            .collect();
-        if ca
-            || countries.iter().any(|c| {
-                low.split(|ch: char| !ch.is_ascii_alphabetic())
-                    .any(|part| part == c)
-            })
-        {
-            return (
-                true,
-                "remote_ca".into(),
-                r.and_then(|x| x.get("tier_canada"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            );
-        }
-        if wrong {
-            if r.and_then(|x| x.get("accept_us"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                return (
-                    true,
-                    "remote_us".into(),
-                    r.and_then(|x| x.get("tier_us"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                );
-            }
-            return (false, "remote-wrong-country".into(), None);
-        }
-        if r.and_then(|x| x.get("accept_unspecified"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
-        {
-            return (
-                true,
-                "remote_unspecified".into(),
-                r.and_then(|x| x.get("tier_unspecified"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            );
-        }
-        return (false, "remote-unspecified-rejected".into(), None);
-    }
     // A Canada posting that matched no metro and is not remote is "rest of
     // Canada", when the config names such a tier.
     if ca && let Some(name) = get(f, "rest_of_canada_tier").and_then(Value::as_str) {
         return (true, "rest_of_canada".into(), Some(name.to_owned()));
     }
     (false, "location-rejected".into(), None)
+}
+
+/// Prefer canonical geography while retaining name-based matching for metro
+/// aliases and locations the catalog cannot resolve.
+pub(crate) fn location_country_signals(
+    raw: &str,
+    normalized: &crate::locations::Normalized,
+) -> (bool, bool) {
+    if !normalized.alternatives.is_empty() {
+        return normalized
+            .alternatives
+            .iter()
+            .fold((false, false), |(ca, us), item| {
+                let (item_ca, item_us) = location_country_signals(&item.raw, &item.location);
+                (ca || item_ca, us || item_us)
+            });
+    }
+    if normalized.countries.is_empty() {
+        region_signals(raw)
+    } else {
+        (
+            normalized.countries.iter().any(|code| code == "CA"),
+            normalized.countries.iter().any(|code| code == "US"),
+        )
+    }
+}
+
+fn remote_match(
+    normalized: &crate::locations::Normalized,
+    f: &Value,
+) -> (bool, String, Option<String>) {
+    let r = get(f, "remote");
+    let setting = |key| r.and_then(|x| x.get(key));
+    if !setting("enabled").and_then(Value::as_bool).unwrap_or(true) {
+        return (false, "remote-disabled".into(), None);
+    }
+    let allowed = strings(setting("accept_countries"));
+    let canada = normalized.countries.iter().any(|code| code == "CA")
+        && (setting("accept_countries").is_none()
+            || allowed
+                .iter()
+                .any(|name| crate::gazetteer::country_code(name) == Some("CA")));
+    let usa = normalized.countries.iter().any(|code| code == "US")
+        && setting("accept_us")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let unspecified = normalized.remote_unrestricted
+        && setting("accept_unspecified")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+    let (kind, tier_key) = if canada {
+        ("remote_ca", "tier_canada")
+    } else if usa {
+        ("remote_us", "tier_us")
+    } else if unspecified {
+        ("remote_unspecified", "tier_unspecified")
+    } else {
+        let reason = if normalized.remote_unrestricted {
+            "remote-unspecified-rejected"
+        } else {
+            "remote-wrong-country"
+        };
+        return (false, reason.into(), None);
+    };
+    (
+        true,
+        kind.into(),
+        setting(tier_key).and_then(Value::as_str).map(str::to_owned),
+    )
 }

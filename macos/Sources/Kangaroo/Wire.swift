@@ -36,11 +36,127 @@ indirect enum JSONValue: Codable, Equatable {
     var arrayValue: [JSONValue]? { if case let .array(value) = self { return value }; return nil }
 }
 
+struct PostingLocationAlternative: Decodable, Hashable {
+    let raw: String
+    let location: PostingLocation
+
+    var label: String {
+        if location.remote || location.city != nil {
+            return location.label ?? raw
+        }
+        return raw
+    }
+}
+
+struct PostingLocation: Decodable, Hashable {
+    let city: String?
+    let region: String?
+    let country: String?
+    let countries: [String]
+    let remote: Bool
+    let multiple: Bool
+    let alternatives: [PostingLocationAlternative]?
+    let reportedCount: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case city, region, country, countries, remote, multiple, alternatives
+        case reportedCount = "reported_count"
+    }
+
+    private var countryCodes: [String] {
+        countries.isEmpty ? [country].compactMap { $0 } : countries
+    }
+
+    var filters: [PostingLocationFilter] {
+        if let alternatives, !alternatives.isEmpty {
+            return alternatives.flatMap { $0.location.filters }
+        }
+        var choices = countryCodes.map(PostingLocationFilter.country)
+        if remote {
+            choices.append(.remote)
+        } else if !multiple {
+            if let region { choices.append(.region(name: region, country: country)) }
+            if let city { choices.append(.city(name: city, region: region, country: country)) }
+        }
+        return choices
+    }
+
+    var label: String? {
+        let count = max(reportedCount ?? 0, alternatives?.count ?? 0)
+        if count > 1 { return "\(count) locations" }
+        if remote || multiple {
+            return ([remote ? "Remote" : "Multiple locations"] + countryCodes.map(Self.countryName))
+                .joined(separator: ", ")
+        }
+        return Self.placeLabel(city: city, region: region, country: country)
+    }
+
+    var tooltip: String? {
+        let known = (alternatives ?? []).map(\.label)
+        let omitted = max(0, (reportedCount ?? 0) - known.count)
+        if known.isEmpty && omitted > 0 {
+            return "The source lists \(omitted) locations without identifying them."
+        }
+        guard !known.isEmpty else { return nil }
+        let pending = omitted == 1 ? "1 location unavailable" : "\(omitted) locations unavailable"
+        return (known + (omitted > 0 ? [pending] : [])).joined(separator: "\n")
+    }
+
+    static func countryName(_ code: String) -> String {
+        Locale.current.localizedString(forRegionCode: code) ?? code
+    }
+
+    static func placeLabel(city: String?, region: String?, country: String?) -> String? {
+        let parts = [city?.capitalized, region, country.map(countryName)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
+enum PostingLocationFilter: Hashable {
+    enum Group: String, CaseIterable {
+        case countries = "Countries"
+        case regions = "States & Provinces"
+        case cities = "Cities"
+    }
+
+    case city(name: String, region: String?, country: String?)
+    case region(name: String, country: String?)
+    case country(String)
+    case remote
+
+    var group: Group? {
+        switch self {
+        case .city: .cities
+        case .region: .regions
+        case .country: .countries
+        case .remote: nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case let .city(name, region, country):
+            PostingLocation.placeLabel(city: name, region: region, country: country) ?? name
+        case let .region(name, country):
+            PostingLocation.placeLabel(city: nil, region: name, country: country) ?? name
+        case let .country(code):
+            PostingLocation.countryName(code)
+        case .remote:
+            "Remote"
+        }
+    }
+
+    func matches(_ row: PostingRow) -> Bool {
+        row.normalizedLocation?.filters.contains(self) ?? false
+    }
+}
+
 struct PostingRow: Decodable, Identifiable, Hashable {
     let id: String
     let company: String
     let title: String
     let location: String?
+    let normalizedLocation: PostingLocation?
     let url: String?
     let source: String
     let ats: String?
@@ -53,11 +169,22 @@ struct PostingRow: Decodable, Identifiable, Hashable {
     let hasText: Bool
     let appliedAt: String?
 
+    var normalizedLocationText: String? {
+        normalizedLocation?.label
+    }
+
+    var locationTooltip: String? {
+        normalizedLocation?.tooltip
+            ?? (normalizedLocation?.multiple == true && normalizedLocation?.remote == false ? location : nil)
+            ?? normalizedLocationText
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id
         case company
         case title
         case location
+        case normalizedLocation = "normalized_location"
         case url
         case source
         case ats

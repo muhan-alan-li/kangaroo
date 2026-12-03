@@ -1,8 +1,8 @@
 //! A small, bundled gazetteer of Canadian and US cities.
 //!
 //! The rows come from GeoNames `cities15000` (cities with a population over
-//! 15,000), filtered to CA and US. Data © GeoNames, licensed CC-BY 4.0; the app
-//! shows that credit in Settings. There is no network call and no API key: a
+//! 15,000), filtered to CA and US, supplemented by GeoNames locality records.
+//! Data © GeoNames, licensed CC-BY 4.0. There is no network call and no API key: a
 //! location name is resolved from this table, so the scan stays deterministic.
 //!
 //! Lookups are keyed by `(name, country, region)`. The region is what tells
@@ -18,7 +18,7 @@ const REGION_DATA: &str = include_str!("data/na_admin1.tsv");
 /// Credit for the bundled data, shown in the app.
 pub const CREDIT: &str = "City data: GeoNames, CC-BY 4.0";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coords {
     pub lat: f64,
     pub lon: f64,
@@ -78,7 +78,7 @@ fn index() -> &'static Index {
         ] {
             idx.regions.insert(abbr.to_lowercase(), ("CA", code));
         }
-        for (i, line) in CITY_DATA.lines().enumerate() {
+        for line in CITY_DATA.lines() {
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() < 6 {
                 continue;
@@ -92,6 +92,7 @@ fn index() -> &'static Index {
                 country: cols[4],
                 region_code: cols[5],
             };
+            let i = idx.cities.len();
             idx.cities.push(city);
             let by_name = &mut idx.by_name;
             by_name.entry(city.name.to_owned()).or_default().push(i);
@@ -136,18 +137,28 @@ pub fn region_name(country: &str, code: &str) -> Option<&'static str> {
 pub fn country_code(text: &str) -> Option<&'static str> {
     match text.trim().to_lowercase().as_str() {
         "ca" | "can" | "canada" => Some("CA"),
-        "us" | "usa" | "u.s" | "u.s." | "united states" | "united states of america" => Some("US"),
+        "us" | "usa" | "u.s" | "u.s." | "u.s.a." | "united states" | "united states of america" => {
+            Some("US")
+        }
         _ => None,
     }
 }
 
 /// The GeoNames admin1 code for a province/state name or abbreviation.
 pub fn region_code(text: &str, country: Option<&str>) -> Option<&'static str> {
-    let (found_country, code) = *index().regions.get(&text.trim().to_lowercase())?;
+    let (found_country, code) = region(text)?;
     if country.is_some_and(|c| c != found_country) {
         return None;
     }
     Some(code)
+}
+
+pub fn region(text: &str) -> Option<(&'static str, &'static str)> {
+    match text.trim().to_lowercase().as_str() {
+        "québec" | "pq" => Some(("CA", "10")),
+        "nwt" => Some(("CA", "13")),
+        name => index().regions.get(name).copied(),
+    }
 }
 
 fn normalize_name(name: &str) -> String {
@@ -156,9 +167,32 @@ fn normalize_name(name: &str) -> String {
         out.pop();
     }
     if let Some(stripped) = out.strip_prefix("greater ") {
-        out = stripped.trim().to_owned();
+        out = stripped
+            .strip_suffix(" area")
+            .unwrap_or(stripped)
+            .trim()
+            .to_owned();
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A city match for postings must respect all supplied geography. Ambiguous
+/// names require enough context to identify a single state or province.
+pub fn resolve_unique(name: &str, region: Option<&str>, country: Option<&str>) -> Option<City> {
+    let name = normalize_name(name);
+    let idx = index();
+    let mut cities = idx
+        .by_name
+        .get(&name)?
+        .iter()
+        .map(|&i| idx.cities[i])
+        .filter(|c| {
+            country.is_none_or(|cc| cc == c.country) && region.is_none_or(|rc| rc == c.region_code)
+        });
+    let first = cities.next()?;
+    cities
+        .all(|c| (c.country, c.region_code) == (first.country, first.region_code))
+        .then_some(first)
 }
 
 fn pick(indices: &[usize], region: Option<&str>, idx: &Index) -> Option<City> {

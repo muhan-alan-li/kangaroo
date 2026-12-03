@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+mod dedupe;
+
 pub use kangaroo_protocol::{
     BriefDetail, Command, DashboardSnapshot, EngineEvent, ErrorKind, LastScan, PostingDetail,
     PostingRow, Profile, ScanMode, ScanState, Settings, TierOption,
@@ -352,12 +354,16 @@ async fn run_scan(job: ScanJob) {
             ScanMode::Quick => "quick",
             ScanMode::Full => "full",
         };
-        let outcome = scan::run(&pool, mode, &events, &cancel, &[]).await?;
+        let result = scan::run(&pool, mode, &events, &cancel, &[]).await;
+        let state = match &result {
+            Ok(_) => ScanState::Idle,
+            Err(error) => ScanState::Error(error.to_string()),
+        };
         emit_dashboard(
             &events,
-            snapshot(&Some(pool), &db_path, config_files, ScanState::Idle).await,
+            snapshot(&Some(pool), &db_path, config_files, state).await,
         );
-        Ok::<usize, anyhow::Error>(outcome.matched)
+        result
     }
     .await;
     match result {
@@ -365,8 +371,9 @@ async fn run_scan(job: ScanJob) {
             let _ = done.send(ScanState::Idle);
         }
         Err(error) => {
-            emit_error(&events, ErrorKind::General, error.to_string(), "scan");
-            let _ = done.send(ScanState::Error(error.to_string()));
+            let message = error.to_string();
+            emit_error(&events, ErrorKind::General, message.clone(), "scan");
+            let _ = done.send(ScanState::Error(message));
         }
     }
     drop(lock);
@@ -416,13 +423,14 @@ async fn snapshot(
         tiers: tier_options(),
     };
     if let Some(pool) = pool {
-        out.live_postings =
-            sqlx::query("SELECT COUNT(*) AS n FROM postings WHERE retired_at IS NULL")
-                .fetch_one(pool)
-                .await
-                .ok()
-                .and_then(|r| r.try_get("n").ok())
-                .unwrap_or(0);
+        out.live_postings = sqlx::query(
+            "SELECT COUNT(*) AS n FROM postings WHERE retired_at IS NULL AND duplicate_of IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .ok()
+        .and_then(|r| r.try_get("n").ok())
+        .unwrap_or(0);
         out.seen_count = sqlx::query("SELECT COUNT(*) AS n FROM seen")
             .fetch_one(pool)
             .await
@@ -453,9 +461,11 @@ async fn snapshot(
 
         let open = sqlx::query(
             "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
-                p.age_days,p.posted,p.expires_on,p.has_text,b.status AS brief_status
+                p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
+                b.status AS brief_status
              FROM postings p LEFT JOIN briefs b ON b.posting_id = p.id
              WHERE p.retired_at IS NULL
+               AND p.duplicate_of IS NULL
                AND (b.status IS NULL OR b.status = 'failed')
                AND NOT EXISTS (SELECT 1 FROM applied a WHERE a.posting_id = p.id)
              ORDER BY (p.score IS NULL), p.score DESC, (p.age_days IS NULL), p.age_days ASC",
@@ -467,9 +477,11 @@ async fn snapshot(
 
         let shortlisted = sqlx::query(
             "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
-                p.age_days,p.posted,p.expires_on,p.has_text,b.status AS brief_status
+                p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
+                b.status AS brief_status
              FROM postings p JOIN briefs b ON b.posting_id = p.id
              WHERE b.status IN ('ok','running')
+               AND p.duplicate_of IS NULL
                AND NOT EXISTS (SELECT 1 FROM applied a WHERE a.posting_id = p.id)
              ORDER BY (b.status = 'running') DESC, (p.score IS NULL), p.score DESC",
         )
@@ -479,7 +491,8 @@ async fn snapshot(
         out.shortlisted = shortlisted.iter().map(posting_row).collect();
 
         let applied = sqlx::query(
-            "SELECT posting_id,applied_at,snapshot_json FROM applied ORDER BY applied_at DESC",
+            "SELECT a.posting_id,a.applied_at,a.snapshot_json,p.normalized_location_json
+             FROM applied a LEFT JOIN postings p ON p.id = a.posting_id ORDER BY a.applied_at DESC",
         )
         .fetch_all(pool)
         .await
@@ -512,11 +525,13 @@ fn posting_row(row: &sqlx::sqlite::SqliteRow) -> PostingRow {
                 .to_string()
         })
     });
+    let location: Option<String> = row.get("location");
     PostingRow {
         id: row.get("id"),
         company: row.get("company"),
         title: row.get("title"),
-        location: row.get("location"),
+        normalized_location: normalized_location(row, location.as_deref()),
+        location,
         url: row.get("url"),
         source: row.get("source"),
         ats: row.get("ats"),
@@ -535,11 +550,13 @@ fn applied_row(row: &sqlx::sqlite::SqliteRow) -> Option<PostingRow> {
     let snapshot: Value =
         serde_json::from_str(row.get::<String, _>("snapshot_json").as_str()).ok()?;
     let text = |key: &str| snapshot.get(key).and_then(Value::as_str).map(str::to_owned);
+    let location = text("location");
     Some(PostingRow {
         id: text("id").or_else(|| Some(row.get::<String, _>("posting_id")))?,
         company: text("company").unwrap_or_default(),
         title: text("title").unwrap_or_default(),
-        location: text("location"),
+        normalized_location: normalized_location(row, location.as_deref()),
+        location,
         url: text("url"),
         source: text("source").unwrap_or_default(),
         ats: text("ats"),
@@ -557,12 +574,23 @@ fn applied_row(row: &sqlx::sqlite::SqliteRow) -> Option<PostingRow> {
     })
 }
 
+fn normalized_location(
+    row: &sqlx::sqlite::SqliteRow,
+    raw: Option<&str>,
+) -> Option<kangaroo_core::locations::Normalized> {
+    row.get::<Option<String>, _>("normalized_location_json")
+        .and_then(|text| serde_json::from_str::<kangaroo_core::locations::Normalized>(&text).ok())
+        .map(|location| location.with_legacy_alternatives(raw.unwrap_or("")))
+        .or_else(|| raw.map(kangaroo_core::locations::normalize))
+}
+
 /// One posting with everything the drawer draws: the table's columns, the
 /// cached text, and the brief when one exists.
 async fn posting_detail(pool: &SqlitePool, posting_id: &str) -> Option<PostingDetail> {
     let row = sqlx::query(
         "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
-            p.age_days,p.posted,p.expires_on,p.has_text,b.status AS brief_status,
+            p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
+            b.status AS brief_status,
             p.raw_id,p.salary_raw,p.keywords_json,p.skills_have_json,p.skills_gap_json,
             p.emails_json,p.level_ii,p.requires_us_work_auth,p.below_comp_floor,
             p.first_seen_at,p.last_seen_at
@@ -686,7 +714,8 @@ fn spawn_brief(
 async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
     use kangaroo_core::pipeline::normalize_and_filter;
     let rows = match sqlx::query(
-        "SELECT id,source,ats,company,title,location,url,salary_raw,posted,age_days
+        "SELECT id,source,ats,company,title,location,url,salary_raw,posted,age_days,
+                normalized_location_json
          FROM postings WHERE retired_at IS NULL",
     )
     .fetch_all(pool)
@@ -708,6 +737,7 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
                 .as_deref()
                 .and_then(|posted| age_from_posted(posted, today))
                 .or(stored_age);
+            let normalized: Option<String> = row.get("normalized_location_json");
             json!({
                 "id": row.get::<String, _>("id"),
                 "source": row.get::<String, _>("source"),
@@ -719,6 +749,7 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
                 "salary": row.get::<Option<String>, _>("salary_raw"),
                 "posted": posted,
                 "age_days": age,
+                "_normalized_location": normalized.and_then(|text| serde_json::from_str::<Value>(&text).ok()),
             })
         })
         .collect();
@@ -778,6 +809,10 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
         .execute(&mut *tx)
         .await;
     }
+    if let Err(error) = dedupe::reconcile(&mut tx).await {
+        eprintln!("[profile] could not reconcile duplicate postings: {error}");
+        return;
+    }
     let _ = tx.commit().await;
     eprintln!(
         "[profile] re-filtered {} postings: {} kept, {} retired, {} dropped by rule",
@@ -802,12 +837,15 @@ fn age_from_posted(posted: &str, today: chrono::NaiveDate) -> Option<i64> {
 }
 
 async fn apply(pool: &SqlitePool, posting_id: &str) {
+    let Ok(mut tx) = pool.begin().await else {
+        return;
+    };
     let Ok(Some(row)) = sqlx::query(
         "SELECT id,source,ats,company,title,location,url,posted,age_days,tier,score
          FROM postings WHERE id = ?",
     )
     .bind(posting_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     else {
         return;
@@ -827,7 +865,7 @@ async fn apply(pool: &SqlitePool, posting_id: &str) {
         "score": row.get::<Option<i64>, _>("score"),
         "applied_at": stamp,
     });
-    let _ = sqlx::query(
+    let saved = sqlx::query(
         "INSERT INTO applied(posting_id,applied_at,snapshot_json) VALUES(?,?,?)
          ON CONFLICT(posting_id) DO UPDATE SET applied_at=excluded.applied_at,
             snapshot_json=excluded.snapshot_json",
@@ -835,8 +873,17 @@ async fn apply(pool: &SqlitePool, posting_id: &str) {
     .bind(posting_id)
     .bind(&stamp)
     .bind(snapshot.to_string())
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
+    if saved.is_ok()
+        && let Err(error) = dedupe::reconcile(&mut tx).await
+    {
+        eprintln!("[apply] could not reconcile duplicate postings: {error}");
+        return;
+    }
+    if saved.is_ok() {
+        let _ = tx.commit().await;
+    }
 }
 
 async fn unapply(pool: &SqlitePool, posting_ids: &[String]) {
@@ -849,13 +896,16 @@ async fn unapply(pool: &SqlitePool, posting_ids: &[String]) {
             .execute(&mut *tx)
             .await;
     }
+    if let Err(error) = dedupe::reconcile(&mut tx).await {
+        eprintln!("[unapply] could not reconcile duplicate postings: {error}");
+        return;
+    }
     let _ = tx.commit().await;
 }
 /// The ranked location tiers the scan will use, in rank order: the profile's
 /// own tiers when setup is done, else the hand-written filters file. The window
 /// labels and filters locations with this list, so it never offers a location
-/// the scan does not rank. A missing or broken config yields an empty list, and
-/// the window then shows the posting's own location text.
+/// the scan does not rank. A missing or broken config yields an empty list.
 fn tier_options() -> Vec<TierOption> {
     let root = kangaroo_core::profile::root();
     kangaroo_core::profile::tier_options(&root)
@@ -1245,6 +1295,15 @@ mod tests {
         seed_posting(&path, "dddddddddddddddd", "Applied Co", "Junior Engineer");
         block_on(async {
             let pool = open_database(&path).await.unwrap();
+            sqlx::query("UPDATE postings SET normalized_location_json = ? WHERE id = ?")
+                .bind(
+                    serde_json::to_string(&kangaroo_core::locations::normalize("Remote in Canada"))
+                        .unwrap(),
+                )
+                .bind("aaaaaaaaaaaaaaaa")
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query(
                 "INSERT INTO briefs(posting_id,status,engine,payload_json)
                  VALUES('bbbbbbbbbbbbbbbb','ok','deepseek','{}'),
@@ -1297,6 +1356,19 @@ mod tests {
                 .map(|row| row.id.as_str())
                 .collect::<Vec<_>>(),
             vec!["dddddddddddddddd"]
+        );
+        let open = &snapshot.open[0];
+        assert_eq!(open.location.as_deref(), Some("Vancouver, BC"));
+        let normalized = open.normalized_location.as_ref().unwrap();
+        assert!(normalized.remote);
+        assert_eq!(normalized.country.as_deref(), Some("CA"));
+        assert!(normalized.city.is_none());
+        assert_eq!(
+            snapshot.shortlisted[0]
+                .normalized_location
+                .as_ref()
+                .and_then(|location| location.region.as_deref()),
+            Some("British Columbia")
         );
         handle.shutdown().unwrap();
         remove_database(&path);

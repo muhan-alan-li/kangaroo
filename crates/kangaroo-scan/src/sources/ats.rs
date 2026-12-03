@@ -11,7 +11,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use futures::stream::{self, StreamExt};
 use kangaroo_core::parsing::parse_age_days;
 use kangaroo_core::posting::make_posting;
-use serde_json::Value;
+use serde_json::{Value, json};
 use serde_yaml::Value as Yaml;
 use std::time::Duration;
 
@@ -213,7 +213,6 @@ pub fn parse_greenhouse(body: &str, company: &str) -> Vec<Value> {
     parse_jobs(body, Some("jobs"), "greenhouse", company, |job| {
         let posted = job
             .get("first_published")
-            .or_else(|| job.get("updated_at"))
             .and_then(Value::as_str)
             .and_then(iso_date);
         let location = job
@@ -228,6 +227,8 @@ pub fn parse_greenhouse(body: &str, company: &str) -> Vec<Value> {
             posted,
             raw_id: scalar_field(job, "id"),
             skip: false,
+            country: None,
+            remote: None,
         }
     })
 }
@@ -239,7 +240,6 @@ pub fn parse_ashby(body: &str, company: &str) -> Vec<Value> {
         }
         let posted = job
             .get("publishedAt")
-            .or_else(|| job.get("updatedAt"))
             .and_then(Value::as_str)
             .and_then(iso_date);
         Job {
@@ -249,6 +249,11 @@ pub fn parse_ashby(body: &str, company: &str) -> Vec<Value> {
             posted,
             raw_id: scalar_field(job, "id"),
             skip: false,
+            country: job
+                .pointer("/address/postalAddress/addressCountry")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            remote: workplace_remote(job).or_else(|| job.get("isRemote").and_then(Value::as_bool)),
         }
     })
 }
@@ -272,6 +277,8 @@ pub fn parse_lever(body: &str, company: &str) -> Vec<Value> {
             posted,
             raw_id: scalar_field(job, "id"),
             skip: false,
+            country: None,
+            remote: workplace_remote(job),
         }
     })
 }
@@ -283,6 +290,8 @@ struct Job {
     posted: Option<NaiveDate>,
     raw_id: Option<String>,
     skip: bool,
+    country: Option<String>,
+    remote: Option<bool>,
 }
 
 impl Job {
@@ -294,6 +303,8 @@ impl Job {
             posted: None,
             raw_id: None,
             skip: true,
+            country: None,
+            remote: None,
         }
     }
 }
@@ -315,6 +326,8 @@ fn parse_jobs(
         let posted = parsed
             .posted
             .map(|date| date.format("%Y-%m-%d").to_string());
+        let extra =
+            json!({ "_location_country": parsed.country, "_location_remote": parsed.remote });
         out.push(make_posting(
             "ats",
             company,
@@ -326,11 +339,22 @@ fn parse_jobs(
             None,
             Some(ats),
             parsed.raw_id.as_deref(),
-            None,
+            Some(&extra),
             None,
         ));
     }
     out
+}
+
+fn workplace_remote(job: &Value) -> Option<bool> {
+    match string_field(job, "workplaceType")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "remote" => Some(true),
+        "hybrid" | "onsite" | "on-site" | "on_site" => Some(false),
+        _ => None,
+    }
 }
 
 fn string_field(value: &Value, key: &str) -> String {

@@ -81,10 +81,21 @@ arrangements and relocation answer, the remote country policy, the salary range,
 per-country work authorization and sponsorship. It is gitignored, and the app writes
 it.
 
-Ingestion also normalizes each posting's raw location into city, region, country, coordinates
-and a remote flag. `kangaroo-core/src/gazetteer.rs` embeds a CA/US subset of GeoNames
-`cities15000` (~3,900 rows, ~143 KB, CC-BY 4.0); `locations.rs` does the parsing with no
-network call. Migration `0004` stores the result on every posting.
+Ingestion normalizes on-site and hybrid postings to city, province or state, and country.
+Remote postings carry a remote flag and their advertised country scope. The parser uses the
+bundled GeoNames city catalog (CC-BY 4.0) and structured source fields when available. The
+scan uses these fields for location filtering. The SwiftUI Location column and posting
+details use the normalized location, and details retain the board's wording. A posting
+with multiple locations matches any of its named places and shows a count in the table
+with the available names in a tooltip. The scan reads Workday’s posting details for
+count-only summaries, within the scan’s request budget. The dashboard can filter the
+current stage by normalized city, state or province, country, or remote work.
+
+The scan collapses exact apply signatures and also groups copies by employer, title, publish
+day and normalized location. Separate employer requisitions retain their own rows. The
+dashboard shows one representative for a matched group, prioritizing an applied or
+shortlisted copy, and keeps the original source IDs and application history in SQLite.
+Existing active records are normalized and reconciled on the next scan.
 
 `kangaroo-core/src/profile.rs` turns that file into the filter document the scan already
 reads. `filters.rs`, `pipeline.rs` and the source modules keep the YAML contract they had, so

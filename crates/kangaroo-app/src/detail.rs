@@ -175,6 +175,7 @@ mod tests {
             company: "Fixture Co".into(),
             title: "Junior Software Engineer".into(),
             location: Some("Vancouver, BC".into()),
+            normalized_location: None,
             url: Some("https://example.com/job".into()),
             source: "ats".into(),
             ats: Some("greenhouse".into()),

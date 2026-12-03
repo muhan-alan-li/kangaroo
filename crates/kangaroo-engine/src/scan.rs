@@ -3,21 +3,22 @@
 
 use crate::EngineEvent;
 use crate::boardstate;
+use crate::dedupe;
 use chrono::{Duration, NaiveDate, SecondsFormat, Utc};
-use kangaroo_core::locations::{self, Confidence};
-use kangaroo_core::pipeline::{normalize_and_filter, sort_key, tier_counts};
-use kangaroo_core::posting::collapse_requisitions;
+use kangaroo_core::pipeline::{normalize_and_filter, posting_location, sort_key, tier_counts};
+use kangaroo_core::posting::{collapse_requisitions, posting_match_key};
 use kangaroo_scan::ScanContext;
 use kangaroo_scan::sources::{self, Source};
 use serde_json::{Value, json};
 use serde_yaml::Value as Yaml;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 use tokio::sync::watch;
 
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ScanOutcome {
     pub matched: usize,
+    pub duplicates: usize,
     pub collected: usize,
     pub per_source: BTreeMap<String, usize>,
     pub source_seconds: BTreeMap<String, f64>,
@@ -62,7 +63,42 @@ async fn run_source(
 pub async fn run(
     pool: &SqlitePool,
     mode: &str,
-    events: &flume::Sender<EngineEvent>,
+    _events: &flume::Sender<EngineEvent>,
+    cancel: &watch::Receiver<bool>,
+    only: &[String],
+) -> anyhow::Result<ScanOutcome> {
+    let started = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let run_id = sqlx::query(
+        "INSERT INTO scan_runs(mode,status,started_at,matched,stats_json) VALUES(?, 'running', ?, 0, '{}')",
+    )
+    .bind(mode)
+    .bind(&started)
+    .execute(pool)
+    .await?
+    .last_insert_rowid();
+
+    let result = run_started(pool, run_id, cancel, only).await;
+    if let Err(error) = &result {
+        let message = error.to_string();
+        eprintln!("[scan] run {run_id} failed: {message}");
+        if let Err(record_error) = sqlx::query(
+            "UPDATE scan_runs SET status = 'failed', finished_at = ?, error = ? WHERE id = ?",
+        )
+        .bind(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true))
+        .bind(&message)
+        .bind(run_id)
+        .execute(pool)
+        .await
+        {
+            eprintln!("[scan] could not record failure for run {run_id}: {record_error}");
+        }
+    }
+    result
+}
+
+async fn run_started(
+    pool: &SqlitePool,
+    run_id: i64,
     cancel: &watch::Receiver<bool>,
     only: &[String],
 ) -> anyhow::Result<ScanOutcome> {
@@ -90,17 +126,6 @@ pub async fn run(
     if let Ok(Some(cached)) = boardstate::read_sweep(pool, max_cache_hours).await {
         ctx.workday_cache = Some(std::sync::Arc::new(cached));
     }
-    let started = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-
-    let run_id: i64 = sqlx::query(
-        "INSERT INTO scan_runs(mode,status,started_at,matched,stats_json) VALUES(?, 'running', ?, 0, '{}')",
-    )
-    .bind(mode)
-    .bind(&started)
-    .execute(pool)
-    .await?
-    .last_insert_rowid();
-
     let mut jobs: Vec<(String, Yaml, Box<dyn Source>)> = Vec::new();
     for cfg in sources_doc
         .get("sources")
@@ -204,23 +229,24 @@ pub async fn run(
     report_unprobed(pool, &root).await;
 
     if *cancel.borrow() {
-        finish_run(pool, run_id, "cancelled", 0, &json!({ "cancelled": true })).await?;
+        let mut conn = pool.acquire().await?;
+        finish_run(
+            &mut conn,
+            run_id,
+            "cancelled",
+            0,
+            &json!({ "cancelled": true }),
+        )
+        .await?;
         return Ok(outcome);
     }
 
-    let (kept, dropped) = normalize_and_filter(collapse_requisitions(collected), &filters);
+    results_order(&mut collected);
+    let mut collected = collapse_requisitions(collected);
+    outcome.duplicates = outcome.collected - collected.len();
+    crate::descriptions::harvest_workday_locations(pool, &ctx, &mut collected, &filters).await?;
+    let (kept, dropped) = normalize_and_filter(collected, &filters);
     outcome.dropped = dropped;
-    outcome.matched = kept.len();
-    outcome.tier_counts = tier_counts(&kept, &filters);
-
-    let now = Utc::now();
-    let now_text = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let today = now.date_naive();
-    let window = filters
-        .get("max_age_days")
-        .and_then(Yaml::as_i64)
-        .unwrap_or(7);
-    let mut kept_per_source: BTreeMap<String, i64> = BTreeMap::new();
 
     // Sort before writing so the database's insertion order matches the page's
     // ordering for a first paint.
@@ -258,18 +284,29 @@ pub async fn run(
             object.insert("verified_emails".into(), json!([]));
         }
     }
+    store_scan(pool, run_id, &filters, kept, outcome).await
+}
+
+async fn store_scan(
+    pool: &SqlitePool,
+    run_id: i64,
+    filters: &Yaml,
+    kept: Vec<Value>,
+    mut outcome: ScanOutcome,
+) -> anyhow::Result<ScanOutcome> {
+    let now = Utc::now();
+    let now_text = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let today = now.date_naive();
+    let window = filters
+        .get("max_age_days")
+        .and_then(Yaml::as_i64)
+        .unwrap_or(7);
     let mut tx = pool.begin().await?;
     for posting in &kept {
         let Some(id) = posting.get("id").and_then(Value::as_str) else {
             continue;
         };
         let source = posting.get("source").and_then(Value::as_str).unwrap_or("");
-        let scan_source = posting
-            .get("_scan_source")
-            .and_then(Value::as_str)
-            .unwrap_or(source);
-        *kept_per_source.entry(scan_source.to_owned()).or_default() += 1;
-
         let existing: Option<(Option<String>, Option<String>)> =
             sqlx::query_as("SELECT first_seen_at, retired_at FROM postings WHERE id = ?")
                 .bind(id)
@@ -339,20 +376,19 @@ pub async fn run(
             .cloned()
             .unwrap_or(json!([]))
             .to_string();
-        // Ingestion resolves the raw location once. Filtering reads these
-        // fields later instead of re-parsing the string on every scan.
-        let normalized = locations::normalize(
-            posting
-                .get("location")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
+        let normalized = posting_location(posting);
+        let location_json = serde_json::to_string(&normalized)?;
+        let key = posting_match_key(
+            posting["company"].as_str().unwrap_or(""),
+            posting["title"].as_str().unwrap_or(""),
+            dedupe::match_date(
+                posting["ats"].as_str(),
+                posted.as_deref(),
+                posting["age_days"].as_i64(),
+                today,
+            ),
+            &normalized,
         );
-        let confidence = match normalized.confidence {
-            Confidence::City => "city",
-            Confidence::Region => "region",
-            Confidence::Remote => "remote",
-            Confidence::Unknown => "unknown",
-        };
 
         sqlx::query(
             "INSERT INTO postings (id, source, ats, raw_id, company, title, location, url, salary_raw,
@@ -360,8 +396,9 @@ pub async fn run(
                 posted_derived, age_days, scanned_at, tier, score, level_ii, requires_us_work_auth,
                 keywords_json, skills_have_json, skills_gap_json, emails_json, verified_emails_json,
                 has_text, first_seen_at, last_seen_at, expires_on, retired_at,
-                norm_city, norm_region, norm_country, norm_lat, norm_lon, norm_remote, norm_confidence)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                norm_city, norm_region, norm_country, norm_lat, norm_lon, norm_remote, norm_confidence,
+                posting_match_key, normalized_location_json)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET
                 source=excluded.source, ats=excluded.ats, raw_id=excluded.raw_id,
                 company=excluded.company, title=excluded.title, location=excluded.location,
@@ -384,7 +421,9 @@ pub async fn run(
                 norm_city=excluded.norm_city, norm_region=excluded.norm_region,
                 norm_country=excluded.norm_country, norm_lat=excluded.norm_lat,
                 norm_lon=excluded.norm_lon, norm_remote=excluded.norm_remote,
-                norm_confidence=excluded.norm_confidence",
+                norm_confidence=excluded.norm_confidence,
+                posting_match_key=excluded.posting_match_key,
+                normalized_location_json=excluded.normalized_location_json",
         )
         .bind(id)
         .bind(source)
@@ -423,7 +462,9 @@ pub async fn run(
         .bind(normalized.coords.map(|c| c.lat))
         .bind(normalized.coords.map(|c| c.lon))
         .bind(normalized.remote as i64)
-        .bind(confidence)
+        .bind(normalized.confidence.as_str())
+        .bind(key)
+        .bind(location_json)
         .execute(&mut *tx)
         .await?;
 
@@ -461,7 +502,31 @@ pub async fn run(
     .execute(&mut *tx)
     .await?;
 
-    for (source, kept_count) in &kept_per_source {
+    let aliases = dedupe::reconcile(&mut tx).await?;
+    let filtered = kept.len();
+    let mut canonical = BTreeMap::new();
+    for posting in kept {
+        let Some(id) = posting["id"].as_str() else {
+            continue;
+        };
+        if let Some(target) = aliases.get(id) {
+            canonical.entry(target.clone()).or_insert(posting);
+        } else {
+            // Prefer the representative's fields when this scan found it too.
+            canonical.insert(id.to_owned(), posting);
+        }
+    }
+    let kept: Vec<_> = canonical.into_values().collect();
+    outcome.matched = kept.len();
+    outcome.duplicates += filtered - outcome.matched;
+    outcome.tier_counts = tier_counts(&kept, filters);
+    let mut kept_per_source: BTreeMap<&str, i64> = BTreeMap::new();
+    for posting in &kept {
+        if let Some(source) = posting["_scan_source"].as_str() {
+            *kept_per_source.entry(source).or_default() += 1;
+        }
+    }
+    for (source, kept_count) in kept_per_source {
         sqlx::query("UPDATE source_runs SET kept = ? WHERE scan_run_id = ? AND source = ?")
             .bind(kept_count)
             .bind(run_id)
@@ -469,20 +534,34 @@ pub async fn run(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
-
     let stats = json!({
         "sources": outcome.per_source,
         "source_seconds": outcome.source_seconds,
         "collected": outcome.collected,
-        "matched_filters": outcome.matched,
+        "matched_filters": filtered,
+        "duplicates": outcome.duplicates,
         "dropped": outcome.dropped,
         "tier_counts": outcome.tier_counts,
         "ran_at": now_text,
     });
-    finish_run(pool, run_id, "ok", outcome.matched as i64, &stats).await?;
-    let _ = events;
+    finish_run(&mut tx, run_id, "ok", outcome.matched as i64, &stats).await?;
+    tx.commit().await?;
     Ok(outcome)
+}
+
+fn results_order(collected: &mut [Value]) {
+    collected.sort_by(|a, b| {
+        (
+            a["id"].as_str(),
+            a["_scan_source"].as_str(),
+            a["url"].as_str(),
+        )
+            .cmp(&(
+                b["id"].as_str(),
+                b["_scan_source"].as_str(),
+                b["url"].as_str(),
+            ))
+    });
 }
 
 fn expiry(
@@ -536,7 +615,7 @@ async fn retire(
 }
 
 async fn finish_run(
-    pool: &SqlitePool,
+    conn: &mut SqliteConnection,
     run_id: i64,
     status: &str,
     matched: i64,
@@ -550,7 +629,7 @@ async fn finish_run(
     .bind(matched)
     .bind(stats.to_string())
     .bind(run_id)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -607,5 +686,217 @@ async fn report_unprobed(pool: &SqlitePool, root: &Path) {
             "[scan] {} harvested boards are not in ats_boards.yaml -- run `jh probe-ats`: {shown}{more}",
             gap.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn scans_group_dated_copies_and_keep_application_history() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        kangaroo_db::migrate(&pool).await.unwrap();
+        let filters =
+            serde_yaml::from_str(include_str!("../../../data/config/filters.yaml")).unwrap();
+        let today = Utc::now().date_naive();
+        let yesterday = today - Duration::days(1);
+        let posting = |id: &str, source: &str, title: &str, location: &str, date: NaiveDate| {
+            json!({
+                "id": id, "source": source, "_scan_source": source, "company": "Acme",
+                "title": title, "location": location, "posted": date.to_string(),
+                "url": format!("https://example.org/{id}"), "age_days": (today - date).num_days(),
+            })
+        };
+        let new_run = || async {
+            sqlx::query("INSERT INTO scan_runs (mode,status,started_at) VALUES ('quick','running','fixture')")
+                .execute(&pool).await.unwrap().last_insert_rowid()
+        };
+        let mut applied = posting(
+            "applied",
+            "linkedin",
+            "Software Engineer",
+            "Seattle, WA",
+            today,
+        );
+        applied["description"] = json!("A saved description");
+        let (kept, _) = normalize_and_filter(vec![applied], &filters);
+        store_scan(
+            &pool,
+            new_run().await,
+            &filters,
+            kept,
+            ScanOutcome::default(),
+        )
+        .await
+        .unwrap();
+        crate::apply(&pool, "applied").await;
+
+        let collected = vec![
+            posting(
+                "ats-copy",
+                "ats",
+                "SOFTWARE ENGINEER",
+                "Seattle, Washington, USA",
+                today,
+            ),
+            posting(
+                "feed-copy",
+                "newgrad_json",
+                "Software Engineer",
+                "Seattle WA",
+                today,
+            ),
+            posting(
+                "yesterday",
+                "newgrad_json",
+                "Software Engineer",
+                "Seattle, WA",
+                yesterday,
+            ),
+            posting(
+                "other-city",
+                "linkedin",
+                "Software Engineer",
+                "Vancouver, BC",
+                today,
+            ),
+            posting(
+                "req1",
+                "ats",
+                "Backend Software Engineer",
+                "Seattle, WA",
+                today,
+            ),
+            posting(
+                "req2",
+                "ats",
+                "Backend Software Engineer",
+                "Seattle, WA",
+                today,
+            ),
+            posting(
+                "remote",
+                "ats",
+                "Software Engineer",
+                "Remote within Canada",
+                today,
+            ),
+            posting(
+                "remote-copy",
+                "newgrad_json",
+                "Software Engineer",
+                "Canada (Remote)",
+                today,
+            ),
+        ];
+        let (kept, _) = normalize_and_filter(collected, &filters);
+        assert_eq!(kept.len(), 8);
+        let outcome = store_scan(
+            &pool,
+            new_run().await,
+            &filters,
+            kept,
+            ScanOutcome::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!((outcome.matched, outcome.duplicates), (6, 2));
+
+        let aliases: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,duplicate_of FROM postings WHERE duplicate_of IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            aliases,
+            vec![
+                ("ats-copy".into(), "applied".into()),
+                ("feed-copy".into(), "applied".into()),
+                ("remote-copy".into(), "remote".into()),
+            ]
+        );
+        let location: (Option<String>, Option<String>, String, bool, String) = sqlx::query_as(
+            "SELECT norm_city,norm_region,norm_country,norm_remote,tier FROM postings WHERE id='remote'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            location,
+            (None, None, "CA".into(), true, "remote_canada".into())
+        );
+        let description: String =
+            sqlx::query_scalar("SELECT text FROM descriptions WHERE posting_id = 'applied'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(description, "A saved description");
+
+        let dashboard = crate::snapshot(
+            &Some(pool.clone()),
+            Path::new("fixture"),
+            0,
+            crate::ScanState::Idle,
+        )
+        .await;
+        assert_eq!(dashboard.applied[0].id, "applied");
+        assert_eq!(dashboard.open.len(), 5);
+        assert!(dashboard.open.iter().all(|row| !row.id.ends_with("copy")));
+
+        crate::unapply(&pool, &["applied".into()]).await;
+        let dashboard =
+            crate::snapshot(&Some(pool), Path::new("fixture"), 0, crate::ScanState::Idle).await;
+        assert_eq!(dashboard.open.len(), 6);
+        assert!(dashboard.open.iter().any(|row| row.id == "ats-copy"));
+    }
+
+    #[tokio::test]
+    async fn failed_scan_records_error_and_rolls_back_posting_changes() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        kangaroo_db::migrate(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO postings(id, source, company, title, expires_on, first_seen_at, last_seen_at)
+             VALUES ('expired', 'fixture', 'Company', 'Engineer', '2000-01-01', '1999-12-25', '1999-12-25')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_scan BEFORE UPDATE OF status ON scan_runs
+             WHEN NEW.status = 'ok' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (events, _receiver) = flume::unbounded();
+        let (_sender, cancel) = watch::channel(false);
+        let only = ["no-fixture-source".into()];
+
+        let error = run(&pool, "quick", &events, &cancel, &only)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("fixture write failure"));
+        let (status, finished_at, message): (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT status, finished_at, error FROM scan_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
+        assert!(finished_at.is_some());
+        assert_eq!(message.as_deref(), Some(error.to_string().as_str()));
+        let retired_at: Option<String> =
+            sqlx::query_scalar("SELECT retired_at FROM postings WHERE id = 'expired'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(retired_at.is_none());
     }
 }

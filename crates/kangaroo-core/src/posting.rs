@@ -1,3 +1,5 @@
+use crate::locations::Normalized;
+use chrono::NaiveDate;
 use regex::Regex;
 use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
@@ -103,6 +105,53 @@ pub const SOURCE_PREFERENCE: &[(&str, i32)] = &[
     ("jobbank", 2),
     ("linkedin", 3),
 ];
+
+pub fn source_preference(source: &str) -> i32 {
+    SOURCE_PREFERENCE
+        .iter()
+        .find(|(name, _)| *name == source)
+        .map_or(5, |(_, rank)| *rank)
+}
+
+/// A second way to identify cross-posts, whose URLs and vendor IDs can differ.
+/// Only compare dated postings from a named employer with a specific location.
+pub fn posting_match_key(
+    company: &str,
+    title: &str,
+    posted: Option<NaiveDate>,
+    location: &Normalized,
+) -> Option<String> {
+    let posted = posted?;
+    let country = location.country.as_deref()?;
+    if location.multiple || !matches!(country, "CA" | "US") {
+        return None;
+    }
+    let company = matching_words(company);
+    let title = matching_words(title);
+    if company.is_empty() || company == "unknown" || title.is_empty() {
+        return None;
+    }
+    let place = if location.remote {
+        ("remote", "", country)
+    } else {
+        (
+            location.city.as_deref()?,
+            location.region.as_deref()?,
+            country,
+        )
+    };
+    Some(serde_json::json!([company, title, posted.to_string(), place]).to_string())
+}
+
+fn matching_words(value: &str) -> String {
+    let lower = value.to_lowercase();
+    lower
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '#' | '/' | '&'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn collapse_requisitions(postings: Vec<Value>) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut kept: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
@@ -128,14 +177,7 @@ pub fn collapse_requisitions(postings: Vec<Value>) -> Vec<Value> {
                 .and_then(|v| v.get("source"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let rank = |s: &str| {
-                SOURCE_PREFERENCE
-                    .iter()
-                    .find(|x| x.0 == s)
-                    .map(|x| x.1)
-                    .unwrap_or(5)
-            };
-            if rank(src) < rank(old) {
+            if source_preference(src) < source_preference(old) {
                 let _ = kept.remove(&prior_id);
                 order.retain(|existing| existing != &prior_id);
                 if !kept.contains_key(&id) {
@@ -209,4 +251,43 @@ pub fn make_posting(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::locations::normalize;
+
+    #[test]
+    fn matching_keys_require_employer_day_and_specific_location() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let role = "Full-Stack Engineer";
+        let key = |company: &str, date, raw: &str| {
+            posting_match_key(company, role, date, &normalize(raw))
+        };
+        let vancouver = key("Acme", Some(day), "Vancouver, BC");
+        assert_eq!(
+            vancouver,
+            posting_match_key(
+                "ACME",
+                "Full Stack Engineer",
+                Some(day),
+                &normalize("Vancouver BC")
+            )
+        );
+        assert_ne!(
+            vancouver,
+            key("Another Employer", Some(day), "Vancouver, BC")
+        );
+        assert_ne!(vancouver, key("Acme", day.pred_opt(), "Vancouver, BC"));
+        assert_ne!(vancouver, key("Acme", Some(day), "Vancouver, WA"));
+        assert_ne!(
+            key("Acme", Some(day), "Remote CA"),
+            key("Acme", Some(day), "Remote US")
+        );
+        assert_eq!(key("Unknown", Some(day), "Vancouver, BC"), None);
+        assert_eq!(key("Acme", None, "Vancouver, BC"), None);
+        assert_eq!(key("Acme", Some(day), "Remote"), None);
+        assert_eq!(key("Acme", Some(day), "Vancouver, BC | Seattle, WA"), None);
+    }
 }

@@ -113,6 +113,7 @@ pub struct PostingRow {
     pub company: String,
     pub title: String,
     pub location: Option<String>,
+    pub normalized_location: Option<kangaroo_core::locations::Normalized>,
     pub url: Option<String>,
     pub source: String,
     pub ats: Option<String>,

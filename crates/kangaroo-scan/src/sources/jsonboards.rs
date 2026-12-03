@@ -81,6 +81,9 @@ pub async fn fetch_boards(ctx: &ScanContext, boards: &[Board], cfg: &Yaml) -> Ve
                         .map(|id| format!("ats|{}:{}:{}", board.ats, board.slug.to_lowercase(), id))
                 });
             let mut extra = json!({ "board": format!("{}|{}", board.ats, board.slug) });
+            if let Some(country) = &row.country_code {
+                extra["_location_country"] = json!(country_display(country));
+            }
             if age.is_none() {
                 extra["date_missing"] = json!(true);
             }
@@ -271,6 +274,9 @@ pub fn parse_page(vendor: &str, body: &str, slug: &str) -> Vec<Value> {
                     .map(|id| format!("ats|{}:{}:{}", board.ats, board.slug.to_lowercase(), id))
             });
         let mut extra = json!({ "board": format!("{}|{}", board.ats, board.slug) });
+        if let Some(country) = &row.country_code {
+            extra["_location_country"] = json!(country_display(country));
+        }
         if age.is_none() {
             extra["date_missing"] = json!(true);
         }

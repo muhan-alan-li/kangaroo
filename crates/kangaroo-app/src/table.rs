@@ -349,6 +349,7 @@ mod tests {
             company: "Co".into(),
             title: "Junior Engineer".into(),
             location: Some("Vancouver, BC".into()),
+            normalized_location: None,
             url: None,
             source: "jobbank".into(),
             ats: None,

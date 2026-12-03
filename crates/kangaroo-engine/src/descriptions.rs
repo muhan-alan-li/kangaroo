@@ -4,6 +4,10 @@
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use kangaroo_core::posting::apply_signature;
+use kangaroo_core::{
+    filters::title_matches,
+    locations::{Normalized, normalize_list, reported_location_count},
+};
 use kangaroo_scan::ScanContext;
 use regex::Regex;
 use serde_json::Value;
@@ -13,6 +17,93 @@ use std::{collections::HashMap, sync::OnceLock, time::Duration};
 pub const DESC_LIMIT: usize = 6000;
 pub const DESC_BUDGET: usize = 250;
 const FETCH_WORKERS: usize = 8;
+const WORKDAY_LOCATION_BUDGET: usize = 80;
+
+/// Resolve count-only Workday listings before matching their geography. Use
+/// the same response to fill the description so the scan fetches it once.
+pub async fn harvest_workday_locations(
+    pool: &SqlitePool,
+    ctx: &ScanContext,
+    postings: &mut [Value],
+    filters: &serde_yaml::Value,
+) -> Result<()> {
+    let mut todo = Vec::new();
+    for (index, posting) in postings.iter().enumerate() {
+        if fetcher(posting) == Some("workday")
+            && let Some(count) = posting["location"]
+                .as_str()
+                .and_then(reported_location_count)
+            && posting["title"]
+                .as_str()
+                .is_some_and(|title| title_matches(title, filters).0)
+        {
+            todo.push((index, count));
+        }
+    }
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let cached: HashMap<String, Normalized> = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, normalized_location_json FROM postings
+         WHERE ats = 'workday' AND json_type(normalized_location_json, '$.alternatives') = 'array'",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .filter_map(|(id, data)| Some((id, serde_json::from_str(&data).ok()?)))
+    .collect();
+    for &(index, count) in &todo {
+        let posting = &mut postings[index];
+        if let Some(location) = posting["id"].as_str().and_then(|id| cached.get(id))
+            && location.reported_count == Some(count)
+        {
+            posting["_normalized_location"] = serde_json::json!(location);
+        }
+    }
+    todo.sort_by_key(|&(index, count)| {
+        postings[index]["_normalized_location"]["alternatives"]
+            .as_array()
+            .is_some_and(|previous| previous.len() >= count)
+    });
+    todo.truncate(WORKDAY_LOCATION_BUDGET);
+    let results: Vec<_> = stream::iter(todo.into_iter().map(|(index, count)| {
+        let posting = &postings[index];
+        async move { (index, count, workday_info(ctx, posting).await) }
+    }))
+    .buffer_unordered(FETCH_WORKERS)
+    .collect()
+    .await;
+    for (index, count, info) in results {
+        let posting = &mut postings[index];
+        posting["_workday_detail_attempted"] = Value::Bool(true);
+        let Some(info) = info else { continue };
+        if let Some(location) = workday_locations(&info, count)
+            && posting["_normalized_location"]["alternatives"]
+                .as_array()
+                .is_none_or(|previous| location.alternatives.len() >= previous.len())
+        {
+            posting["_normalized_location"] = serde_json::json!(location);
+        }
+        if let Some(text) = info["jobDescription"].as_str().and_then(clean) {
+            posting["description"] = Value::String(text);
+        }
+    }
+    Ok(())
+}
+
+fn workday_locations(info: &Value, count: usize) -> Option<Normalized> {
+    let additional = info["additionalLocations"].as_array().into_iter().flatten();
+    let primary = info["location"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty() && reported_location_count(name).is_none())
+        .or_else(|| info["jobRequisitionLocation"]["descriptor"].as_str());
+    normalize_list(
+        primary
+            .into_iter()
+            .chain(additional.filter_map(Value::as_str)),
+        count,
+    )
+}
 
 pub async fn harvest(
     pool: &SqlitePool,
@@ -44,7 +135,7 @@ pub async fn harvest(
         {
             continue;
         }
-        if fetcher(posting).is_some() {
+        if posting["_workday_detail_attempted"] != true && fetcher(posting).is_some() {
             todo.push(index);
         }
     }
@@ -114,6 +205,11 @@ fn clean(text: &str) -> Option<String> {
 }
 
 async fn fetch_workday(ctx: &ScanContext, posting: &Value) -> Option<String> {
+    let info = workday_info(ctx, posting).await?;
+    info["jobDescription"].as_str().and_then(clean)
+}
+
+async fn workday_info(ctx: &ScanContext, posting: &Value) -> Option<Value> {
     static WORKDAY: OnceLock<Regex> = OnceLock::new();
     let url = posting.get("url").and_then(Value::as_str)?;
     let capture = WORKDAY
@@ -137,14 +233,8 @@ async fn fetch_workday(ctx: &ScanContext, posting: &Value) -> Option<String> {
             1,
         )
         .await?;
-    let value: Value = serde_json::from_str(&raw).ok()?;
-    clean(
-        value
-            .get("jobPostingInfo")
-            .and_then(|info| info.get("jobDescription"))
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    )
+    let mut value: Value = serde_json::from_str(&raw).ok()?;
+    value.as_object_mut()?.remove("jobPostingInfo")
 }
 
 async fn fetch_greenhouse(ctx: &ScanContext, posting: &Value) -> Option<String> {
@@ -229,4 +319,26 @@ async fn fetch_ashby(ctx: &ScanContext, posting: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workday_detail_retains_each_advertised_office() {
+        let info = serde_json::json!({
+            "location": "USA - Seal Beach, CA",
+            "additionalLocations": ["USA - Aurora, CO", "USA - Mesa, AZ"],
+        });
+        let location = workday_locations(&info, 3).unwrap();
+        assert_eq!(location.reported_count, Some(3));
+        assert!(location.multiple && location.city.is_none());
+        let cities: Vec<_> = location
+            .alternatives
+            .iter()
+            .map(|item| item.location.city.as_deref().unwrap())
+            .collect();
+        assert_eq!(cities, ["seal beach", "aurora", "mesa"]);
+    }
 }

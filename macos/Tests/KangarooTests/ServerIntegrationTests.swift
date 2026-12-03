@@ -3,6 +3,100 @@ import XCTest
 @testable import Kangaroo
 
 final class ServerIntegrationTests: XCTestCase {
+    func testTableLocationUsesNormalizedFieldsAndKeepsTheOriginalAvailable() throws {
+        let canada = Locale.current.localizedString(forRegionCode: "CA") ?? "CA"
+        let cases: [(String, String, String?)] = [
+            ("Greater Vancouver Area",
+             #"{"city":"vancouver","region":"British Columbia","country":"CA","countries":["CA"],"remote":false,"multiple":false}"#,
+             "Vancouver, British Columbia, \(canada)"),
+            ("Work from home",
+             #"{"country":"CA","countries":["CA"],"remote":true,"multiple":false}"#,
+             "Remote, \(canada)"),
+            ("2 Locations",
+             #"{"countries":[],"remote":false,"multiple":true,"reported_count":2}"#,
+             "2 locations"),
+            ("Burnaby, BC", "null", nil),
+        ]
+        for (original, normalized, expected) in cases {
+            let wire = """
+                {"id":"fixture","company":"Test","title":"Developer","source":"ats","has_text":false,
+                 "location":"\(original)","normalized_location":\(normalized)}
+                """
+            let row = try JSONDecoder().decode(PostingRow.self, from: Data(wire.utf8))
+            XCTAssertEqual(row.normalizedLocationText, expected)
+            XCTAssertEqual(row.location, original)
+            if original == "2 Locations" {
+                XCTAssertEqual(row.locationTooltip, "The source lists 2 locations without identifying them.")
+            }
+        }
+    }
+
+    func testMultipleLocationsExposeTheNamesInTheTooltipAndMatchEachPlace() throws {
+        let wire = #"""
+            {"id":"fixture","company":"Test","title":"Developer","source":"ats","has_text":false,
+             "location":"2 Locations","normalized_location":{
+               "countries":["CA","US"],"remote":false,"multiple":true,"reported_count":2,"alternatives":[
+                 {"raw":"Vancouver, BC","location":{"city":"vancouver","region":"British Columbia","country":"CA","countries":["CA"],"remote":false,"multiple":false}},
+                 {"raw":"Seattle, WA","location":{"city":"seattle","region":"Washington","country":"US","countries":["US"],"remote":false,"multiple":false}}
+               ]}}
+            """#
+        let row = try JSONDecoder().decode(PostingRow.self, from: Data(wire.utf8))
+        XCTAssertEqual(row.normalizedLocationText, "2 locations")
+        XCTAssertEqual(row.locationTooltip?.split(separator: "\n").count, 2)
+        XCTAssertTrue(row.locationTooltip?.contains("Vancouver, British Columbia") == true)
+        XCTAssertTrue(row.locationTooltip?.contains("Seattle, Washington") == true)
+        XCTAssertTrue(PostingLocationFilter.city(name: "vancouver", region: "British Columbia", country: "CA").matches(row))
+        XCTAssertTrue(PostingLocationFilter.region(name: "Washington", country: "US").matches(row))
+        XCTAssertTrue(PostingLocationFilter.country("CA").matches(row))
+        XCTAssertTrue(PostingLocationFilter.country("US").matches(row))
+        XCTAssertFalse(PostingLocationFilter.country("GB").matches(row))
+    }
+
+    func testGeographicFiltersUseNormalizedFieldsEvenWithoutASearchTier() throws {
+        func posting(_ location: String, normalized: String) throws -> PostingRow {
+            let wire = """
+                {"id":"fixture","company":"Test","title":"Developer","source":"ats","has_text":false,
+                 "location":"\(location)","normalized_location":\(normalized)}
+                """
+            return try JSONDecoder().decode(PostingRow.self, from: Data(wire.utf8))
+        }
+        let richmondBC = try posting("Richmond, BC", normalized:
+            #"{"city":"richmond","region":"British Columbia","country":"CA","countries":["CA"],"remote":false,"multiple":false}"#)
+        let richmondVA = try posting("Richmond, VA", normalized:
+            #"{"city":"richmond","region":"Virginia","country":"US","countries":["US"],"remote":false,"multiple":false}"#)
+        let remote = try posting("Remote (Richmond, BC)", normalized:
+            #"{"country":"CA","countries":["CA"],"remote":true,"multiple":false}"#)
+        let remoteAcrossCountries = try posting("Remote in Canada or the US", normalized:
+            #"{"countries":["CA","US"],"remote":true,"multiple":true}"#)
+        let provinceOnly = try posting("Ontario", normalized:
+            #"{"region":"Ontario","country":"CA","countries":["CA"],"remote":false,"multiple":false}"#)
+        let unresolved = try posting("2 Locations", normalized:
+            #"{"countries":[],"remote":false,"multiple":true}"#)
+
+        let city = PostingLocationFilter.city(name: "richmond", region: "British Columbia", country: "CA")
+        let province = PostingLocationFilter.region(name: "British Columbia", country: "CA")
+        let state = PostingLocationFilter.region(name: "Virginia", country: "US")
+        let country = PostingLocationFilter.country("CA")
+        XCTAssertNil(richmondBC.tier)
+        XCTAssertTrue(city.matches(richmondBC))
+        XCTAssertFalse(city.matches(richmondVA))
+        XCTAssertFalse(city.matches(remote))
+        XCTAssertFalse(city.matches(unresolved))
+        XCTAssertTrue(province.matches(richmondBC))
+        XCTAssertFalse(province.matches(remote))
+        XCTAssertTrue(state.matches(richmondVA))
+        XCTAssertFalse(state.matches(richmondBC))
+        XCTAssertTrue(PostingLocationFilter.region(name: "Ontario", country: "CA").matches(provinceOnly))
+        XCTAssertTrue(country.matches(provinceOnly))
+        XCTAssertTrue(country.matches(remote))
+        XCTAssertTrue(country.matches(remoteAcrossCountries))
+        XCTAssertTrue(PostingLocationFilter.country("US").matches(remoteAcrossCountries))
+        XCTAssertFalse(country.matches(richmondVA))
+        XCTAssertTrue(PostingLocationFilter.remote.matches(remote))
+        XCTAssertFalse(PostingLocationFilter.remote.matches(richmondBC))
+        XCTAssertEqual(unresolved.normalizedLocation?.filters, [])
+    }
+
     @MainActor
     func testProfileAndPreferencesRoundTripThroughRust() async throws {
         guard let path = ProcessInfo.processInfo.environment["KANGAROO_TEST_SERVER"] else {

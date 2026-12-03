@@ -99,6 +99,31 @@ fn each_kept_posting_carries_its_ranked_tier() {
 }
 
 #[test]
+fn each_alternative_is_eligible_independently_and_the_best_tier_wins() {
+    let (kept, _) = normalize_and_filter(
+        vec![
+            posting(
+                "a",
+                "Software Engineer",
+                "Toronto, ON | Seattle, WA | Vancouver, BC",
+                1,
+            ),
+            posting(
+                "b",
+                "Software Engineer",
+                "Seattle, WA | Remote in the UK",
+                1,
+            ),
+            posting("c", "Software Engineer", "London, UK | Berlin, Germany", 1),
+        ],
+        &sample().to_filters(),
+    );
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0]["tier"], "vancouver");
+    assert_eq!(kept[1]["tier"], "seattle");
+}
+
+#[test]
 fn a_senior_target_opens_senior_titles() {
     let mut profile = sample();
     profile.targets.senior = true;

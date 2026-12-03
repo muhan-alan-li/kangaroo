@@ -1,7 +1,12 @@
 use crate::{
-    filters::{is_level_ii, location_matches, region_signals, tier_lookup, title_matches},
+    filters::{
+        is_level_ii, location_country_signals, location_matches_normalized, tier_lookup,
+        title_matches,
+    },
+    locations::{self, Normalized},
     parsing::parse_salary,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use serde_yaml::Value as Yaml;
 use std::collections::BTreeMap;
@@ -12,6 +17,20 @@ fn field<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
 fn truth(p: &Value, k: &str) -> bool {
     p.get(k)
         .is_some_and(|v| !v.is_null() && v != false && v != "" && v != 0)
+}
+
+pub fn posting_location(p: &Value) -> Normalized {
+    let raw = field(p, "location").unwrap_or("");
+    if let Some(location) = p.get("_normalized_location")
+        && let Ok(location) = Normalized::deserialize(location)
+    {
+        return location.with_legacy_alternatives(raw);
+    }
+    locations::normalize_with(
+        raw,
+        field(p, "_location_country"),
+        p.get("_location_remote").and_then(Value::as_bool),
+    )
 }
 /// The words that mark a title as entry level. A profile states its own list,
 /// because a mid-level or senior target should not reward "new grad" wording.
@@ -150,13 +169,14 @@ pub fn normalize_and_filter(posts: Vec<Value>, f: &Yaml) -> (Vec<Value>, BTreeMa
             *dropped.entry(why).or_default() += 1;
             continue;
         }
-        let (ok, kind, tier) = location_matches(field(&p, "location"), f);
+        let normalized = posting_location(&p);
+        let (ok, kind, tier) = location_matches_normalized(field(&p, "location"), &normalized, f);
         if !ok {
             *dropped.entry(kind).or_default() += 1;
             continue;
         }
         let mut m = p.as_object().cloned().unwrap_or_default();
-        let _ = m.insert("location_kind".into(), kind.into());
+        let _ = m.insert("location_kind".into(), kind.clone().into());
         let rank = tiers
             .iter()
             .find(|x| Some(x.0.as_str()) == tier.as_deref())
@@ -182,10 +202,11 @@ pub fn normalize_and_filter(posts: Vec<Value>, f: &Yaml) -> (Vec<Value>, BTreeMa
         // metro tier is US even when the location text carries no explicit
         // state ("Greater Seattle Area"), and a US-only remote posting inside
         // the merged "remote" tier is caught by the location's own signals.
-        let (ca, us) = region_signals(field(&p, "location").unwrap_or(""));
-        if country == "usa" || (us && !ca) {
+        let (ca, us) = location_country_signals(field(&p, "location").unwrap_or(""), &normalized);
+        if kind == "remote_us" || country == "usa" || (!normalized.remote && us && !ca) {
             let _ = m.insert("requires_us_work_auth".into(), true.into());
         }
+        let _ = m.insert("_normalized_location".into(), serde_json::json!(normalized));
         let age = p.get("age_days").and_then(Value::as_i64);
         if max_age.is_some_and(|x| x != 0) && age.is_some_and(|x| x > max_age.unwrap()) {
             *dropped.entry("too-old".into()).or_default() += 1;

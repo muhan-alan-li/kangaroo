@@ -38,7 +38,10 @@ pub fn region_ok(location: &str) -> bool {
         .get_or_init(|| Regex::new(FOREIGN_PLACES).unwrap())
         .is_match(location)
     {
-        return false;
+        return kangaroo_core::locations::normalize(location)
+            .countries
+            .iter()
+            .any(|code| matches!(code.as_str(), "CA" | "US"));
     }
     !CODES
         .get_or_init(|| Regex::new(FOREIGN_CODES).unwrap())

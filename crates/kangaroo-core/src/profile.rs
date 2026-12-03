@@ -413,7 +413,11 @@ impl Profile {
             accept_any_location: self.places.relocate,
             remote: RemoteOut {
                 enabled: self.places.remote.enabled,
-                accept_countries: vec!["canada".into(), "can".into()],
+                accept_countries: if self.places.remote.canada {
+                    vec!["canada".into(), "can".into()]
+                } else {
+                    Vec::new()
+                },
                 accept_unspecified: self.places.remote.canada,
                 accept_us: self.places.remote.us,
                 tier_canada: self.places.remote.canada_key.clone(),

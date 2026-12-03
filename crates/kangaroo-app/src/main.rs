@@ -2906,6 +2906,7 @@ mod tests {
                 company: "Co".into(),
                 title: "Junior Software Engineer".into(),
                 location: Some("Toronto, Ontario, Canada".into()),
+                normalized_location: None,
                 url: None,
                 source: "ats".into(),
                 ats: None,
