@@ -1,221 +1,258 @@
-//! The default brief engine: locate the posting, run stages A → B → C,
-//! validate the edits, and persist the result in SQLite.
+//! Run the three brief stages and persist the result for the dashboard.
 
 use crate::{llm, stages, validate};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use std::{path::Path, time::Instant};
 
-pub async fn generate(pool: &SqlitePool, root: &Path, posting_id: &str) -> Value {
-    let started = Instant::now();
-    let Some(row) = read_posting(pool, posting_id).await else {
-        let payload = json!({
-            "status": "failed",
-            "error": format!("no posting {posting_id} in the database"),
-            "generated_at": now(),
-        });
-        let _ = write_result(pool, posting_id, &payload, "failed", None).await;
-        return payload;
-    };
-    let (text, description_source) = description(pool, posting_id).await;
-    // The profile names the resume path; the loader falls back to the app's
-    // default file and then to the legacy workspace file.
-    let profile = kangaroo_core::profile::load_profile(root).ok().flatten();
-    let resume = kangaroo_core::profile::resume_text(root, profile.as_ref());
-    let connection = match llm::connection(pool).await {
-        Ok(connection) => connection,
-        Err(error) => {
-            return failed(pool, posting_id, &error, &description_source, started).await;
-        }
-    };
-    let engine = serde_json::to_value(connection.settings.provider).unwrap_or_default();
-    let _ = mark_running(pool, posting_id, engine.as_str().unwrap_or("inference")).await;
-
-    let requirements = match stages::requirements(&connection, root, &row, &text).await {
-        Ok(value) => value,
-        Err(error) => {
-            return failed(pool, posting_id, &error, &description_source, started).await;
-        }
-    };
-    let matches = match stages::matches(&connection, root, &requirements, &resume).await {
-        Ok(value) => value,
-        Err(error) => {
-            return failed(pool, posting_id, &error, &description_source, started).await;
-        }
-    };
-    let _ = write_raw(pool, posting_id, &requirements, &matches).await;
-    let written = match stages::brief(&connection, root, &row, &text, &matches, &resume).await {
-        Ok(value) => value,
-        Err(error) => {
-            return failed(pool, posting_id, &error, &description_source, started).await;
-        }
-    };
-
-    let mut tailoring = written
-        .get("tailoring")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let rewords = tailoring
-        .get("reword")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let (kept, dropped, flags) = validate::check_rewords(&rewords, &resume, &text);
-    tailoring.insert("reword".into(), Value::Array(kept));
-    let mut payload = written.as_object().cloned().unwrap_or_default();
-    payload.insert("tailoring".into(), Value::Object(tailoring));
-    if !dropped.is_empty() {
-        payload.insert("reword_dropped".into(), Value::Array(dropped));
-    }
-    if !flags.is_empty() {
-        payload.insert(
-            "reword_flags".into(),
-            Value::Array(flags.into_iter().map(Value::String).collect()),
-        );
-    }
-    payload.insert("status".into(), Value::String("ok".into()));
-    payload.insert(
-        "description_source".into(),
-        Value::String(description_source.clone()),
-    );
-    payload.insert(
-        "elapsed_s".into(),
-        json!(((started.elapsed().as_secs_f64() * 10.0).round()) / 10.0),
-    );
-    payload.insert(
-        "company".into(),
-        row.get("company").cloned().unwrap_or(Value::Null),
-    );
-    payload.insert(
-        "title".into(),
-        row.get("title").cloned().unwrap_or(Value::Null),
-    );
-    payload.insert("url".into(), row.get("url").cloned().unwrap_or(Value::Null));
-    payload.insert("generated_at".into(), Value::String(now()));
-    let payload = Value::Object(payload);
-    let _ = write_result(pool, posting_id, &payload, "ok", None).await;
-    payload
-}
-
-async fn failed(
-    pool: &SqlitePool,
-    posting_id: &str,
-    error: &anyhow::Error,
-    description_source: &str,
-    started: Instant,
-) -> Value {
-    let payload = json!({
-        "status": "failed",
-        "error": format!("{error:#}"),
-        "description_source": description_source,
-        "stage": "tailoring chain",
-        "elapsed_s": ((started.elapsed().as_secs_f64() * 10.0).round()) / 10.0,
-        "generated_at": now(),
-    });
-    let _ = write_result(
-        pool,
-        posting_id,
-        &payload,
-        "failed",
-        Some(&format!("{error:#}")),
+/// Claim an available posting in one database operation. An existing successful
+/// brief stays readable while its replacement is generated.
+pub async fn claim(pool: &SqlitePool, posting_id: &str, rewrite: bool) -> Result<bool> {
+    let result = sqlx::query(
+        "INSERT INTO briefs(posting_id, status, started_at, payload_json)
+         SELECT id, 'running', ?, '{}' FROM postings WHERE id = ?
+         ON CONFLICT(posting_id) DO UPDATE SET
+            status = CASE WHEN briefs.status = 'ok' THEN 'ok' ELSE 'running' END,
+            started_at = excluded.started_at, error = NULL
+         WHERE briefs.started_at IS NULL AND briefs.status != 'running'
+            AND (briefs.status != 'ok' OR ?)",
     )
-    .await;
-    payload
+    .bind(now())
+    .bind(posting_id)
+    .bind(rewrite)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() != 0)
 }
 
-async fn read_posting(pool: &SqlitePool, posting_id: &str) -> Option<Value> {
-    let row = sqlx::query(
-        "SELECT id, company, title, location, url, posted, tier, score FROM postings WHERE id = ?",
+/// The helper owns brief execution. Any unfinished claim in the database at
+/// startup belonged to an earlier helper.
+pub async fn recover_interrupted(pool: &SqlitePool) -> Result<()> {
+    sqlx::query(
+        "UPDATE briefs SET
+            status = CASE WHEN status = 'running' THEN 'failed' ELSE status END,
+            error = CASE WHEN status = 'running' THEN ? ELSE error END,
+            started_at = NULL
+         WHERE started_at IS NOT NULL OR status = 'running'",
+    )
+    .bind("Brief generation was interrupted. Retry Brief to try again.")
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Generate an already claimed brief. The error from description hydration is
+/// recorded against the posting before any model call can be made.
+pub async fn generate(
+    pool: &SqlitePool,
+    root: &Path,
+    posting_id: &str,
+    hydration: Result<(), String>,
+) -> Result<bool> {
+    let started = Instant::now();
+    if let Err(error) = hydration {
+        record_failure(pool, posting_id, "Posting description", &error, None).await?;
+        return Ok(false);
+    }
+
+    let result = run_stages(pool, root, posting_id, started).await;
+    match result {
+        Ok(brief) => {
+            save_success(pool, posting_id, brief).await?;
+            Ok(true)
+        }
+        Err(error) => {
+            record_failure(
+                pool,
+                posting_id,
+                error.stage,
+                &error.message,
+                error.source.as_deref(),
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
+struct WrittenBrief {
+    engine: String,
+    payload: Value,
+    raw: Value,
+}
+
+struct StageFailure {
+    stage: &'static str,
+    message: String,
+    source: Option<String>,
+}
+
+async fn run_stages(
+    pool: &SqlitePool,
+    root: &Path,
+    posting_id: &str,
+    started: Instant,
+) -> Result<WrittenBrief, StageFailure> {
+    let fail = |stage, message: String| StageFailure {
+        stage,
+        message,
+        source: None,
+    };
+    let row = kangaroo_db::posting(pool, posting_id)
+        .await
+        .map_err(|_| {
+            fail(
+                "Posting data",
+                "Could not read the posting from the database.".into(),
+            )
+        })?
+        .ok_or_else(|| {
+            fail(
+                "Posting data",
+                "This posting is no longer available.".into(),
+            )
+        })?;
+    let row = json!({
+        "company": row.company, "title": row.title, "location": row.location, "url": row.url
+    });
+    let (text, source): (String, String) = sqlx::query_as(
+        "SELECT text, COALESCE(source, 'cache') FROM descriptions WHERE posting_id = ? AND trim(text) != ''",
     )
     .bind(posting_id)
     .fetch_optional(pool)
     .await
-    .ok()??;
-    Some(json!({
-        "id": row.get::<String, _>("id"),
-        "company": row.get::<Option<String>, _>("company"),
-        "title": row.get::<Option<String>, _>("title"),
-        "location": row.get::<Option<String>, _>("location"),
-        "url": row.get::<Option<String>, _>("url"),
-        "posted": row.get::<Option<String>, _>("posted"),
-        "tier": row.get::<Option<String>, _>("tier"),
-        "score": row.get::<Option<i64>, _>("score"),
-    }))
-}
+    .map_err(|_| {
+        fail(
+            "Posting description",
+            "Could not read the saved posting text.".into(),
+        )
+    })?
+    .ok_or_else(|| {
+        fail(
+            "Posting description",
+            "Posting text is unavailable. Retry Brief to check again.".into(),
+        )
+    })?;
+    let stage_error = |stage, error: anyhow::Error| StageFailure {
+        stage,
+        message: format!("{error:#}"),
+        source: Some(source.clone()),
+    };
 
-async fn description(pool: &SqlitePool, posting_id: &str) -> (String, String) {
-    let row = sqlx::query("SELECT text FROM descriptions WHERE posting_id = ?")
-        .bind(posting_id)
-        .fetch_optional(pool)
+    let profile = kangaroo_core::profile::load_profile(root).ok().flatten();
+    let resume = kangaroo_core::profile::resume_text(root, profile.as_ref());
+    let connection = llm::connection(pool)
         .await
+        .map_err(|error| stage_error("Inference connection", error))?;
+    let engine = serde_json::to_value(connection.settings.provider)
         .ok()
-        .flatten();
-    match row.and_then(|row| row.try_get::<String, _>("text").ok()) {
-        Some(text) if !text.trim().is_empty() => (text, "cache".into()),
-        _ => (String::new(), "none".into()),
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "inference".into());
+    let requirements = stages::requirements(&connection, root, &row, &text)
+        .await
+        .map_err(|error| stage_error("Requirements extraction", error))?;
+    let matches = stages::matches(&connection, root, &requirements, &resume)
+        .await
+        .map_err(|error| stage_error("Evidence matching", error))?;
+    let mut payload = stages::brief(&connection, root, &row, &text, &matches, &resume)
+        .await
+        .map_err(|error| stage_error("Final brief", error))?;
+
+    let rewords = payload["tailoring"]["reword"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (kept, dropped, flags) = validate::check_rewords(rewords, &resume, &text);
+    payload["tailoring"]["reword"] = json!(kept);
+    if !dropped.is_empty() {
+        payload["reword_dropped"] = json!(dropped);
     }
+    if !flags.is_empty() {
+        payload["reword_flags"] = json!(flags);
+    }
+    payload["status"] = json!("ok");
+    payload["description_source"] = json!(source);
+    payload["elapsed_s"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+    payload["company"] = row["company"].clone();
+    payload["title"] = row["title"].clone();
+    payload["url"] = row["url"].clone();
+    payload["generated_at"] = json!(now());
+    Ok(WrittenBrief {
+        engine,
+        payload,
+        raw: json!({ "stage_a": requirements, "stage_b": matches }),
+    })
 }
 
-async fn mark_running(pool: &SqlitePool, posting_id: &str, engine: &str) -> Result<()> {
+async fn save_success(pool: &SqlitePool, posting_id: &str, brief: WrittenBrief) -> Result<()> {
     let stamp = now();
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        "UPDATE briefs SET status = 'ok', engine = ?, generated_at = ?,
+            started_at = NULL, payload_json = ?, error = NULL
+         WHERE posting_id = ? AND started_at IS NOT NULL",
+    )
+    .bind(brief.engine)
+    .bind(&stamp)
+    .bind(brief.payload.to_string())
+    .bind(posting_id)
+    .execute(&mut *tx)
+    .await?;
+    anyhow::ensure!(
+        result.rows_affected() == 1,
+        "Brief job was no longer active."
+    );
     sqlx::query(
-        "INSERT INTO briefs(posting_id,status,engine,generated_at,started_at,payload_json,error)
-         VALUES(?, 'running', ?, NULL, ?, '{}', NULL)
-         ON CONFLICT(posting_id) DO UPDATE SET status='running', engine=excluded.engine,
-            generated_at=NULL, started_at=excluded.started_at, payload_json='{}', error=NULL",
+        "INSERT INTO brief_artifacts(posting_id, kind, payload_json, created_at) VALUES(?, 'raw', ?, ?)
+         ON CONFLICT(posting_id, kind) DO UPDATE SET
+            payload_json = excluded.payload_json, created_at = excluded.created_at",
     )
     .bind(posting_id)
-    .bind(engine)
-    .bind(&stamp)
-    .execute(pool)
+    .bind(brief.raw.to_string())
+    .bind(stamp)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit()
+        .await
+        .context("Could not save the finished brief.")
 }
 
-async fn write_raw(
+pub async fn record_failure(
     pool: &SqlitePool,
     posting_id: &str,
-    requirements: &Value,
-    matches: &Value,
-) -> Result<()> {
-    let payload = json!({"stage_a": requirements, "stage_b": matches});
-    sqlx::query(
-        "INSERT INTO brief_artifacts(posting_id,kind,payload_json,created_at) VALUES(?, 'raw', ?, ?)
-         ON CONFLICT(posting_id,kind) DO UPDATE SET payload_json=excluded.payload_json, created_at=excluded.created_at",
-    )
-    .bind(posting_id)
-    .bind(payload.to_string())
-    .bind(now())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-async fn write_result(
-    pool: &SqlitePool,
-    posting_id: &str,
-    payload: &Value,
-    status: &str,
-    error: Option<&str>,
+    stage: &str,
+    error: &str,
+    source: Option<&str>,
 ) -> Result<()> {
     let stamp = now();
-    sqlx::query(
-        "INSERT INTO briefs(posting_id,status,engine,generated_at,started_at,payload_json,error)
-         VALUES(?,?, NULL, ?, NULL, ?, ?)
-         ON CONFLICT(posting_id) DO UPDATE SET status=excluded.status,
-            generated_at=excluded.generated_at,
-            payload_json=excluded.payload_json, error=excluded.error",
+    let error = format!("{stage}: {error}");
+    let payload = json!({
+        "status": "failed",
+        "error": error,
+        "stage": stage,
+        "description_source": source.unwrap_or("none"),
+        "generated_at": stamp,
+    });
+    let result = sqlx::query(
+        "UPDATE briefs SET
+            payload_json = CASE WHEN status = 'ok' THEN payload_json ELSE ? END,
+            generated_at = CASE WHEN status = 'ok' THEN generated_at ELSE ? END,
+            status = CASE WHEN status = 'ok' THEN 'ok' ELSE 'failed' END,
+            started_at = NULL, error = ?
+         WHERE posting_id = ? AND started_at IS NOT NULL",
     )
-    .bind(posting_id)
-    .bind(status)
-    .bind(&stamp)
     .bind(payload.to_string())
+    .bind(stamp)
     .bind(error)
+    .bind(posting_id)
     .execute(pool)
     .await?;
+    anyhow::ensure!(
+        result.rows_affected() == 1,
+        "Brief job was no longer active."
+    );
     Ok(())
 }
 

@@ -63,6 +63,9 @@ pub struct InferenceModel {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
+    PrepareUpdate,
+    CancelUpdate,
+    ConfirmUpdateReady,
     Scan {
         mode: ScanMode,
     },
@@ -88,6 +91,11 @@ pub enum Command {
         key: String,
     },
     ListInferenceModels {
+        request_id: String,
+        settings: InferenceSettings,
+        key: String,
+    },
+    CheckInference {
         request_id: String,
         settings: InferenceSettings,
         key: String,
@@ -265,6 +273,7 @@ pub struct DashboardSnapshot {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineEvent {
+    UpdateReady {},
     Dashboard(DashboardSnapshot),
     PostingDetail(PostingDetail),
     ScanStatus(ScanState),
@@ -289,6 +298,10 @@ pub enum EngineEvent {
     InferenceModels {
         request_id: String,
         models: Vec<InferenceModel>,
+        error: Option<String>,
+    },
+    InferenceChecked {
+        request_id: String,
         error: Option<String>,
     },
     InferenceSaved {

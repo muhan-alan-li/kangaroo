@@ -3373,6 +3373,7 @@ dependencies = [
  "chrono",
  "gpui-pre-reqwest",
  "kangaroo-core",
+ "kangaroo-db",
  "kangaroo-protocol",
  "regex",
  "security-framework",

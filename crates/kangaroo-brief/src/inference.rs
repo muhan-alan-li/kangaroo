@@ -184,6 +184,34 @@ pub async fn save(pool: &SqlitePool, settings: InferenceSettings, key: &str) -> 
     Ok(())
 }
 
+/// Exercise the same completion endpoint, selected model and credential as a brief.
+pub async fn check(pool: &SqlitePool, settings: InferenceSettings, key: String) -> Result<()> {
+    let settings = normalize(settings)?;
+    ensure!(!settings.model.is_empty(), "Choose a model first.");
+    let key = if key.trim().is_empty() {
+        let _guard = CONNECTION_LOCK.lock().await;
+        match load(pool).await?.filter(|saved| saved.matches(&settings)) {
+            Some(saved) => saved.key()?,
+            None => None,
+        }
+    } else {
+        Some(key.trim().into())
+    };
+    ensure!(
+        key.is_some() || settings.provider == InferenceProvider::Custom,
+        "Enter an API key."
+    );
+    let connection = Connection { settings, key };
+    let value = connection
+        .chat_json("Reply with one JSON object.", "Return {\"ok\":true}.")
+        .await?;
+    ensure!(
+        value["ok"] == true,
+        "The selected model did not follow the test instruction. Try another model."
+    );
+    Ok(())
+}
+
 pub async fn list_models(
     pool: &SqlitePool,
     settings: InferenceSettings,
@@ -296,9 +324,10 @@ pub(crate) fn request_error(error: reqwest::Error) -> anyhow::Error {
 
 pub(crate) fn status_error(status: StatusCode) -> String {
     match status.as_u16() {
-        401 | 403 => format!(
-            "The provider denied access (HTTP {status}). Check the API key and its permissions."
-        ),
+        401 => "The provider rejected the API key (HTTP 401). Update it in Settings.".into(),
+        403 => "The provider denied access (HTTP 403). Check the key's permissions and model access.".into(),
+        404 => "The model or endpoint was not found (HTTP 404). Check the model ID and API URL.".into(),
+        429 => "The provider rate limit was reached (HTTP 429). Wait before retrying and check your quota.".into(),
         _ => format!("The inference provider returned HTTP {status}."),
     }
 }

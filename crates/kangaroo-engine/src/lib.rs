@@ -3,12 +3,13 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, SecondsFormat, Utc,
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::PathBuf,
     thread::{self, JoinHandle},
     time::Duration as StdDuration,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinSet};
 
 mod dedupe;
 
@@ -20,6 +21,8 @@ pub use kangaroo_protocol::{
 mod descriptions;
 mod scan;
 mod summary;
+
+const MAX_BRIEF_JOBS: usize = 3;
 
 pub use scan::{ScanOutcome, run as run_scan_once};
 pub mod boardstate;
@@ -98,18 +101,77 @@ async fn run_engine(
     let mut scan_state = ScanState::Idle;
     let config_files = read_config_files();
     match open_database(&db_path).await {
-        Ok(p) => pool = Some(p),
+        Ok(p) => {
+            if let Err(error) = kangaroo_brief::chain::recover_interrupted(&p).await {
+                emit_error(
+                    &events,
+                    ErrorKind::General,
+                    error.to_string(),
+                    "brief recovery",
+                );
+            }
+            pool = Some(p);
+        }
         Err(e) => emit_error(&events, ErrorKind::General, format!("{e:#}"), "database"),
     }
     emit_dashboard(
         &events,
         snapshot(&pool, &db_path, read_config_files(), scan_state.clone()).await,
     );
+    let mut updating = false;
     let mut scanning = false;
     let mut scan_cancel: Option<watch::Sender<bool>> = None;
     let mut next = next_slot(Local::now());
     let (done_tx, done_rx) = flume::unbounded::<ScanState>();
+    let mut brief_queue: VecDeque<(String, bool)> = VecDeque::new();
+    let mut pending_briefs = HashSet::new();
+    let mut brief_tasks = JoinSet::new();
+    let mut brief_task_ids = HashMap::new();
     loop {
+        if updating && !scanning && brief_queue.is_empty() && brief_tasks.is_empty() {
+            break;
+        }
+        let mut brief_started = false;
+        while brief_tasks.len() < MAX_BRIEF_JOBS {
+            let Some((posting_id, rewrite)) = brief_queue.pop_front() else {
+                break;
+            };
+            let claim = match pool.as_ref() {
+                Some(pool) => kangaroo_brief::chain::claim(pool, &posting_id, rewrite).await,
+                None => Err(anyhow::anyhow!("The database is unavailable.")),
+            };
+            match claim {
+                Ok(true) => {
+                    let task = brief_tasks.spawn(run_brief(
+                        pool.as_ref()
+                            .expect("a claim requires an open database")
+                            .clone(),
+                        posting_id.clone(),
+                    ));
+                    brief_task_ids.insert(task.id(), posting_id);
+                    brief_started = true;
+                }
+                result => {
+                    pending_briefs.remove(&posting_id);
+                    let state = if let Err(error) = result {
+                        emit_error(&events, ErrorKind::General, error.to_string(), "brief");
+                        "failed"
+                    } else {
+                        "skipped"
+                    };
+                    let _ = events.send(EngineEvent::BriefUpdated {
+                        posting_id,
+                        state: state.into(),
+                    });
+                }
+            }
+        }
+        if brief_started {
+            emit_dashboard(
+                &events,
+                snapshot(&pool, &db_path, config_files, scan_state.clone()).await,
+            );
+        }
         let wait = next
             .signed_duration_since(Local::now())
             .to_std()
@@ -125,7 +187,7 @@ async fn run_engine(
                     &kangaroo_core::profile::root(),
                 )
                 .is_some();
-                if !scanning && ready {
+                if !updating && !scanning && ready {
                     let _ = command_sender.send(Command::Scan { mode: ScanMode::Quick });
                 }
             }
@@ -134,10 +196,45 @@ async fn run_engine(
                 scan_cancel = None;
                 if let Ok(state) = final_state {
                     scan_state = state.clone();
+                    emit_dashboard(&events, snapshot(&pool, &db_path, config_files, scan_state.clone()).await);
                     let _ = events.send(EngineEvent::ScanStatus(state));
                 }
             }
+            result = brief_tasks.join_next_with_id(), if !brief_tasks.is_empty() => {
+                if let Some(result) = result {
+                    let (task_id, result) = match result {
+                        Ok((task_id, result)) => (task_id, result),
+                        Err(error) => (error.id(), Err(error.into())),
+                    };
+                    if let Some(posting_id) = brief_task_ids.remove(&task_id) {
+                        pending_briefs.remove(&posting_id);
+                        let state = match result {
+                            Ok(true) => "ok",
+                            Ok(false) => "failed",
+                            Err(error) => {
+                                let message = "The brief could not be saved. Retry Brief to try again.";
+                                eprintln!("[brief] {posting_id}: {error:#}");
+                                if let Some(pool) = &pool
+                                    && let Err(error) = kangaroo_brief::chain::record_failure(
+                                        pool, &posting_id, "Brief job", message, None,
+                                    ).await
+                                {
+                                    eprintln!("[brief] could not release {posting_id}: {error:#}");
+                                }
+                                emit_error(&events, ErrorKind::General, message.into(), "brief");
+                                "failed"
+                            }
+                        };
+                        let _ = events.send(EngineEvent::BriefUpdated { posting_id, state: state.into() });
+                        emit_dashboard(&events, snapshot(&pool, &db_path, config_files, scan_state.clone()).await);
+                    }
+                }
+            }
             command = commands.recv_async() => match command {
+                Ok(Command::PrepareUpdate) => { updating = true; }
+                Ok(Command::CancelUpdate) => { updating = false; }
+                Ok(Command::ConfirmUpdateReady) => {}
+                Ok(_) if updating => { emit_error(&events, ErrorKind::Busy, "The app is preparing an update.".into(), "update"); }
                 Ok(Command::Scan { mode }) => {
                     if scanning { emit_error(&events, ErrorKind::Busy, "a scan is already running".into(), "scan"); continue; }
                     match acquire_scan_lock() {
@@ -148,9 +245,8 @@ async fn run_engine(
                             scan_cancel = Some(cancel_tx);
                             let p = pool.clone(); let tx = events.clone(); let done = done_tx.clone();
                             let path = db_path.clone();
-                            let cfg_count = read_config_files();
                             let _ = events.send(EngineEvent::ScanStatus(scan_state.clone()));
-                            tokio::spawn(async move { run_scan(ScanJob { pool: p, db_path: path, mode, lock, events: tx, done, cancel: cancel_rx, config_files: cfg_count }).await; });
+                            tokio::spawn(async move { run_scan(ScanJob { pool: p, db_path: path, mode, lock, events: tx, done, cancel: cancel_rx }).await; });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => emit_error(&events, ErrorKind::Busy, "another process holds the scan lock".into(), "scan"),
                         Err(e) => emit_error(&events, ErrorKind::General, e.to_string(), "scan"),
@@ -166,7 +262,9 @@ async fn run_engine(
                     emit_dashboard(&events, snapshot(&pool, &db_path, count, scan_state.clone()).await);
                 }
                 Ok(Command::MakeBrief { posting_id }) => {
-                    spawn_brief(&pool, &db_path, config_files, &events, posting_id);
+                    if pending_briefs.insert(posting_id.clone()) {
+                        brief_queue.push_back((posting_id, true));
+                    }
                 }
                 Ok(Command::PostingDetail { posting_id }) => {
                     if let Some(pool) = &pool
@@ -177,26 +275,9 @@ async fn run_engine(
                 }
                 Ok(Command::MakeBriefs { posting_ids }) => {
                     for posting_id in posting_ids {
-                        let existing = match &pool {
-                            Some(pool) => sqlx::query(
-                                "SELECT status FROM briefs WHERE posting_id = ?",
-                            )
-                            .bind(&posting_id)
-                            .fetch_optional(pool)
-                            .await
-                            .ok()
-                            .flatten()
-                            .and_then(|row| row.try_get::<String, _>("status").ok()),
-                            None => None,
-                        };
-                        if matches!(existing.as_deref(), Some("ok") | Some("running")) {
-                            let _ = events.send(EngineEvent::BriefUpdated {
-                                posting_id,
-                                state: "skipped".into(),
-                            });
-                            continue;
+                        if pending_briefs.insert(posting_id.clone()) {
+                            brief_queue.push_back((posting_id, false));
                         }
-                        spawn_brief(&pool, &db_path, config_files, &events, posting_id);
                     }
                 }
                 Ok(Command::Apply { posting_id }) => {
@@ -223,7 +304,6 @@ async fn run_engine(
                     profile,
                     resume_text,
                 }) => {
-                    let profile_was_set_up = !scanning;
                     let root = kangaroo_core::profile::root();
                     let profile = (*profile).complete();
                     let mut failures: Vec<String> = Vec::new();
@@ -237,13 +317,17 @@ async fn run_engine(
                     match kangaroo_core::profile::save_profile(&root, &profile) {
                         Ok(path) => {
                             eprintln!("[profile] wrote {}", path.display());
-                            // A new search takes effect on the rows already in
-                            // the table, not only on the next scan.
-                            if profile_was_set_up
-                                && let Some(pool) = &pool
+                            // Discard results still being prepared against the
+                            // previous search before re-filtering stored rows.
+                            if let Some(tx) = &scan_cancel {
+                                let _ = tx.send(true);
+                            }
+                            if let Some(pool) = &pool
+                                && let Err(error) = refilter(
+                                    pool, &kangaroo_core::profile::filters_document(&root),
+                                ).await
                             {
-                                refilter(pool, &kangaroo_core::profile::filters_document(&root))
-                                    .await;
+                                failures.push(format!("Could not refresh stored postings: {error}"));
                             }
                         }
                         Err(error) => {
@@ -303,6 +387,22 @@ async fn run_engine(
                         let _ = events.send(EngineEvent::InferenceModels { request_id, models, error });
                     });
                 }
+                Ok(Command::CheckInference { request_id, settings, key }) => {
+                    let pool = pool.clone();
+                    let events = events.clone();
+                    tokio::spawn(async move {
+                        let result = match pool {
+                            Some(pool) => tokio::time::timeout(
+                                StdDuration::from_secs(30),
+                                kangaroo_brief::inference::check(&pool, settings, key),
+                            ).await.map_err(|_| anyhow::anyhow!("Generation test timed out. Check the endpoint and try again."))
+                             .and_then(|result| result),
+                            None => Err(anyhow::anyhow!("The database is unavailable.")),
+                        };
+                        let error = result.err().map(|error| format!("{error:#}"));
+                        let _ = events.send(EngineEvent::InferenceChecked { request_id, error });
+                    });
+                }
                 Ok(Command::SaveInference { request_id, settings, key }) => {
                     let result = match &pool {
                         Some(pool) => kangaroo_brief::inference::save(pool, settings, &key).await,
@@ -355,8 +455,18 @@ async fn run_engine(
             },
         }
     }
+    brief_tasks.shutdown().await;
+    if scanning {
+        if let Some(tx) = scan_cancel {
+            let _ = tx.send(true);
+        }
+        let _ = done_rx.recv_async().await;
+    }
     if let Some(pool) = pool {
         pool.close().await;
+    }
+    if updating {
+        let _ = events.send(EngineEvent::UpdateReady {});
     }
 }
 
@@ -368,7 +478,6 @@ struct ScanJob {
     events: flume::Sender<EngineEvent>,
     done: flume::Sender<ScanState>,
     cancel: watch::Receiver<bool>,
-    config_files: usize,
 }
 async fn run_scan(job: ScanJob) {
     let ScanJob {
@@ -379,7 +488,6 @@ async fn run_scan(job: ScanJob) {
         events,
         done,
         cancel,
-        config_files,
     } = job;
     let result = async {
         let pool = match pool {
@@ -390,18 +498,10 @@ async fn run_scan(job: ScanJob) {
             ScanMode::Quick => "quick",
             ScanMode::Full => "full",
         };
-        let result = scan::run(&pool, mode, &events, &cancel, &[]).await;
-        let state = match &result {
-            Ok(_) => ScanState::Idle,
-            Err(error) => ScanState::Error(error.to_string()),
-        };
-        emit_dashboard(
-            &events,
-            snapshot(&Some(pool), &db_path, config_files, state).await,
-        );
-        result
+        scan::run(&pool, mode, &events, &cancel, &[]).await
     }
     .await;
+    drop(lock);
     match result {
         Ok(_) => {
             let _ = done.send(ScanState::Idle);
@@ -412,7 +512,6 @@ async fn run_scan(job: ScanJob) {
             let _ = done.send(ScanState::Error(message));
         }
     }
-    drop(lock);
 }
 
 /// Opens the engine's database, creating the file and any missing parent
@@ -502,11 +601,11 @@ async fn snapshot(
         let open = sqlx::query(
             "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
                 p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
-                b.status AS brief_status
+                CASE WHEN b.started_at IS NOT NULL THEN 'running' ELSE b.status END AS brief_status
              FROM postings p LEFT JOIN briefs b ON b.posting_id = p.id
              WHERE p.retired_at IS NULL
                AND p.duplicate_of IS NULL
-               AND (b.status IS NULL OR b.status = 'failed')
+               AND (b.status IS NULL OR b.status IN ('failed', 'running'))
                AND NOT EXISTS (SELECT 1 FROM applied a WHERE a.posting_id = p.id)
              ORDER BY (p.score IS NULL), p.score DESC, (p.age_days IS NULL), p.age_days ASC",
         )
@@ -518,12 +617,12 @@ async fn snapshot(
         let shortlisted = sqlx::query(
             "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
                 p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
-                b.status AS brief_status
+                CASE WHEN b.started_at IS NOT NULL THEN 'running' ELSE b.status END AS brief_status
              FROM postings p JOIN briefs b ON b.posting_id = p.id
-             WHERE b.status IN ('ok','running')
+             WHERE b.status = 'ok'
                AND p.duplicate_of IS NULL
                AND NOT EXISTS (SELECT 1 FROM applied a WHERE a.posting_id = p.id)
-             ORDER BY (b.status = 'running') DESC, (p.score IS NULL), p.score DESC",
+             ORDER BY (b.started_at IS NOT NULL) DESC, (p.score IS NULL), p.score DESC",
         )
         .fetch_all(pool)
         .await
@@ -630,7 +729,7 @@ async fn posting_detail(pool: &SqlitePool, posting_id: &str) -> Option<PostingDe
     let row = sqlx::query(
         "SELECT p.id,p.company,p.title,p.location,p.url,p.source,p.ats,p.tier,p.score,
             p.age_days,p.posted,p.expires_on,p.has_text,p.normalized_location_json,
-            b.status AS brief_status,
+            CASE WHEN b.started_at IS NOT NULL THEN 'running' ELSE b.status END AS brief_status,
             p.raw_id,p.salary_raw,p.keywords_json,p.skills_have_json,p.skills_gap_json,
             p.emails_json,p.level_ii,p.requires_us_work_auth,p.below_comp_floor,
             p.first_seen_at,p.last_seen_at
@@ -759,40 +858,17 @@ fn emit_error(tx: &flume::Sender<EngineEvent>, kind: ErrorKind, message: String,
     });
 }
 
-fn spawn_brief(
-    pool: &Option<SqlitePool>,
-    db_path: &std::path::Path,
-    config_files: usize,
-    events: &flume::Sender<EngineEvent>,
-    posting_id: String,
-) {
-    let Some(pool) = pool.clone() else {
-        emit_error(
-            events,
-            ErrorKind::General,
-            "the database is not open".into(),
-            "brief",
-        );
-        return;
+async fn run_brief(pool: SqlitePool, posting_id: String) -> Result<bool> {
+    let root = kangaroo_core::profile::root();
+    let hydration = match descriptions::hydrate(&pool, &root, &posting_id).await {
+        Ok(descriptions::Hydration::Ready) => Ok(()),
+        Ok(descriptions::Hydration::Unavailable(reason)) => Err(reason),
+        Err(error) => {
+            eprintln!("[brief] description for {posting_id}: {error:#}");
+            Err("Could not load the posting description. Retry Brief to try again.".into())
+        }
     };
-    let events = events.clone();
-    let db_path = db_path.to_path_buf();
-    tokio::spawn(async move {
-        let root = std::env::var_os("KANGAROO_ROOT")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
-        let result = kangaroo_brief::generate(&pool, &root, &posting_id).await;
-        let state = result
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("failed")
-            .to_owned();
-        let _ = events.send(EngineEvent::BriefUpdated { posting_id, state });
-        emit_dashboard(
-            &events,
-            snapshot(&Some(pool), &db_path, config_files, ScanState::Idle).await,
-        );
-    });
+    kangaroo_brief::generate(&pool, &root, &posting_id, hydration).await
 }
 
 /// Re-run the stored rows through the new search. A posting that no longer
@@ -801,22 +877,16 @@ fn spawn_brief(
 ///
 /// The age is recomputed from the publish date when one is stored; otherwise the
 /// age written by the last scan is used, because the sources give nothing else.
-async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
+async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) -> Result<()> {
     use kangaroo_core::pipeline::normalize_and_filter;
-    let rows = match sqlx::query(
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
         "SELECT id,source,ats,company,title,location,url,salary_raw,posted,age_days,
                 normalized_location_json
-         FROM postings WHERE retired_at IS NULL",
+         FROM postings WHERE retired_at IS NULL OR retirement_reason = 'profile'",
     )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            eprintln!("[profile] could not read the table to re-filter it: {error}");
-            return;
-        }
-    };
+    .fetch_all(&mut *tx)
+    .await?;
     let today = Utc::now().date_naive();
     let posts: Vec<Value> = rows
         .iter()
@@ -852,21 +922,18 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
         })
         .collect();
     let stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let Ok(mut tx) = pool.begin().await else {
-        return;
-    };
-    let mut retired = 0usize;
+    let mut retired = 0;
     for row in &rows {
         let id: String = row.get("id");
         let Some(kept) = by_id.get(&id) else {
-            let _ = sqlx::query(
-                "UPDATE postings SET retired_at = ? WHERE id = ? AND retired_at IS NULL",
+            let result = sqlx::query(
+                "UPDATE postings SET retired_at = ?, retirement_reason = 'profile' WHERE id = ? AND retired_at IS NULL",
             )
             .bind(&stamp)
             .bind(&id)
             .execute(&mut *tx)
-            .await;
-            retired += 1;
+            .await?;
+            retired += result.rows_affected();
             continue;
         };
         let tier = kept.get("tier").and_then(Value::as_str).map(str::to_owned);
@@ -884,10 +951,11 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let age = kept.get("age_days").and_then(Value::as_i64);
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE postings SET tier = ?, score = ?, level_ii = ?,
-                requires_us_work_auth = ?, below_comp_floor = ?, age_days = ?
-             WHERE id = ?",
+                requires_us_work_auth = ?, below_comp_floor = ?, age_days = ?,
+                retired_at = NULL, retirement_reason = NULL
+             WHERE id = ? AND (expires_on IS NULL OR expires_on > date('now'))",
         )
         .bind(tier)
         .bind(score)
@@ -897,13 +965,10 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
         .bind(age)
         .bind(&id)
         .execute(&mut *tx)
-        .await;
+        .await?;
     }
-    if let Err(error) = dedupe::reconcile(&mut tx).await {
-        eprintln!("[profile] could not reconcile duplicate postings: {error}");
-        return;
-    }
-    let _ = tx.commit().await;
+    dedupe::reconcile(&mut tx).await?;
+    tx.commit().await?;
     eprintln!(
         "[profile] re-filtered {} postings: {} kept, {} retired, {} dropped by rule",
         rows.len(),
@@ -911,6 +976,7 @@ async fn refilter(pool: &SqlitePool, filters: &serde_yaml::Value) {
         retired,
         dropped.values().sum::<usize>()
     );
+    Ok(())
 }
 
 /// Days since a publish date, for a re-filter that must not trust an old age.
@@ -1324,6 +1390,121 @@ mod tests {
         remove_database(&path);
     }
 
+    #[test]
+    fn update_handoff_drains_queued_briefs_and_rejects_new_work() {
+        let path = temp_path("update-drain");
+        remove_database(&path);
+        seed_posting(&path, "before-update", "Acme", "Engineer");
+        let engine = Engine::spawn(path.clone()).unwrap();
+        next_dashboard(&engine.events);
+        engine
+            .commands
+            .send(Command::MakeBrief {
+                posting_id: "before-update".into(),
+            })
+            .unwrap();
+        engine.commands.send(Command::PrepareUpdate).unwrap();
+        engine
+            .commands
+            .send(Command::MakeBrief {
+                posting_id: "after-update".into(),
+            })
+            .unwrap();
+        let mut completed = false;
+        loop {
+            match engine
+                .events
+                .recv_timeout(StdDuration::from_secs(10))
+                .unwrap()
+            {
+                EngineEvent::BriefUpdated { posting_id, .. } => {
+                    assert_ne!(posting_id, "after-update");
+                    completed |= posting_id == "before-update";
+                }
+                EngineEvent::UpdateReady {} => {
+                    assert!(completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        engine.shutdown().unwrap();
+        remove_database(&path);
+    }
+
+    #[test]
+    #[ignore = "requires a loopback TCP listener"]
+    fn a_brief_completion_keeps_a_delayed_scan_running_until_cancelled() {
+        let _serial = SCAN_TEST_LOCK.lock().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let root = temp_path("delayed-scan-workspace");
+        let config = root.join("data/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("sources.yaml"),
+            format!("sources:\n  - id: fixture\n    kind: simplify_json\n    enabled: true\n    url: http://{address}/listings.json\n"),
+        )
+        .unwrap();
+        let _root = RootGuard::set(&root);
+        let path = root.join("state.sqlite");
+        remove_database(&path);
+        seed_posting(&path, "missing-text", "Acme", "Engineer");
+        let engine = Engine::spawn(path.clone()).unwrap();
+        let rx = &engine.events;
+        next_dashboard(rx);
+        engine
+            .commands
+            .send(Command::Scan {
+                mode: ScanMode::Quick,
+            })
+            .unwrap();
+        let until = std::time::Instant::now() + StdDuration::from_secs(5);
+        let connection = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < until,
+                        "The fixture request never started"
+                    );
+                    thread::sleep(StdDuration::from_millis(10));
+                }
+                Err(error) => panic!("The fixture listener failed: {error}"),
+            }
+        };
+        engine
+            .commands
+            .send(Command::MakeBrief {
+                posting_id: "missing-text".into(),
+            })
+            .unwrap();
+        loop {
+            if let EngineEvent::BriefUpdated { state, .. } =
+                rx.recv_timeout(StdDuration::from_secs(5)).unwrap()
+            {
+                assert_eq!(state, "failed");
+                break;
+            }
+        }
+        let during_scan = next_dashboard(rx);
+        assert_eq!(
+            during_scan.scan_state,
+            ScanState::Running {
+                mode: ScanMode::Quick
+            }
+        );
+        assert!(during_scan.shortlisted.is_empty());
+        engine.commands.send(Command::CancelScan).unwrap();
+        let cancelled = next_dashboard(rx);
+        assert_eq!(cancelled.scan_state, ScanState::Idle);
+        assert_eq!(cancelled.last_scan.unwrap().status, "cancelled");
+        drop(connection);
+        engine.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn seed_posting(path: &std::path::Path, id: &str, company: &str, title: &str) {
         block_on(async {
             let pool = open_database(path).await.unwrap();
@@ -1339,6 +1520,57 @@ mod tests {
             .unwrap();
             pool.close().await;
         });
+    }
+
+    #[test]
+    fn brief_recovers_claims_and_keeps_prior_success_on_failed_rewrite() {
+        let _serial = SCAN_TEST_LOCK.lock().unwrap();
+        let path = temp_path("brief-recovery");
+        remove_database(&path);
+        seed_posting(&path, "stale", "Acme", "Engineer");
+        seed_posting(&path, "rewrite", "Acme", "Engineer");
+
+        block_on(async {
+            let pool = open_database(&path).await.unwrap();
+            use kangaroo_brief::chain::{claim, recover_interrupted};
+            let (first, duplicate) =
+                tokio::join!(claim(&pool, "stale", false), claim(&pool, "stale", true),);
+            assert_ne!(first.unwrap(), duplicate.unwrap());
+            sqlx::query(
+                "INSERT INTO briefs(posting_id,status,payload_json,generated_at)
+                 VALUES('rewrite','ok','{\"verdict\":\"Apply\"}','previous')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(!claim(&pool, "rewrite", false).await.unwrap());
+            assert!(claim(&pool, "rewrite", true).await.unwrap());
+            let (failed, failed_rewrite) = tokio::join!(
+                run_brief(pool.clone(), "stale".into()),
+                run_brief(pool.clone(), "rewrite".into()),
+            );
+            assert!(!failed.unwrap());
+            assert!(!failed_rewrite.unwrap());
+            let stale = posting_detail(&pool, "stale").await.unwrap().brief.unwrap();
+            assert_eq!(stale.status, "failed");
+            assert_eq!(stale.payload["stage"], "Posting description");
+            let preserved = posting_detail(&pool, "rewrite")
+                .await
+                .unwrap()
+                .brief
+                .unwrap();
+            assert_eq!(preserved.status, "ok");
+            assert_eq!(preserved.payload["verdict"], "Apply");
+            assert!(preserved.error.is_some());
+
+            assert!(claim(&pool, "stale", false).await.unwrap());
+            assert!(claim(&pool, "rewrite", true).await.unwrap());
+            recover_interrupted(&pool).await.unwrap();
+            assert!(claim(&pool, "stale", false).await.unwrap());
+            assert!(claim(&pool, "rewrite", true).await.unwrap());
+            pool.close().await;
+        });
+        remove_database(&path);
     }
 
     /// The app reads the stored settings back from the dashboard, so a tint
@@ -1585,6 +1817,70 @@ mod tests {
         handle.shutdown().unwrap();
         remove_database(&path);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_exclusion_is_reversible_without_losing_history() {
+        block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            kangaroo_db::migrate(&pool).await.unwrap();
+            sqlx::query("INSERT INTO postings(id,source,company,title,location,url,first_seen_at,last_seen_at,expires_on) VALUES('p','jobbank','Acme','Software Engineer','Toronto, ON','https://example.com/p','2020-01-01','2020-01-02',date('now','+5 days'))")
+                .execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO descriptions(posting_id,text) VALUES('p','saved description')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO briefs(posting_id,status,payload_json) VALUES('p','ok','{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO applied(posting_id,applied_at,snapshot_json) VALUES('p','2020-01-03','{}')").execute(&pool).await.unwrap();
+            let mut profile = Profile::default();
+            profile.targets.titles = vec!["software engineer".into()];
+            profile.places.metros =
+                vec![kangaroo_core::places::metro("vancouver").unwrap().place()];
+            refilter(&pool, &profile.to_filters()).await.unwrap();
+            let reason: Option<String> =
+                sqlx::query_scalar("SELECT retirement_reason FROM postings WHERE id='p'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(reason.as_deref(), Some("profile"));
+            profile
+                .places
+                .metros
+                .push(kangaroo_core::places::metro("toronto").unwrap().place());
+            refilter(&pool, &profile.to_filters()).await.unwrap();
+            let row: (Option<String>, String) =
+                sqlx::query_as("SELECT retired_at,first_seen_at FROM postings WHERE id='p'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(row, (None, "2020-01-01".into()));
+            for table in ["descriptions", "briefs", "applied"] {
+                let count: i64 = sqlx::query_scalar(&format!(
+                    "SELECT COUNT(*) FROM {table} WHERE posting_id='p'"
+                ))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(count, 1);
+            }
+            sqlx::query("UPDATE postings SET retired_at='2020-01-01', retirement_reason='profile', expires_on=date('now','-1 day') WHERE id='p'").execute(&pool).await.unwrap();
+            refilter(&pool, &profile.to_filters()).await.unwrap();
+            let retired: Option<String> =
+                sqlx::query_scalar("SELECT retired_at FROM postings WHERE id='p'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(retired.is_some());
+        });
     }
 
     #[test]

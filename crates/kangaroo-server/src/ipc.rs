@@ -48,10 +48,13 @@ pub fn serve(
     // One writer drains the engine's event stream and fans it out. A client
     // that has gone away is dropped from the list on its first failed write.
     let broadcast_clients = clients.clone();
+    let shutdown_path = path.clone();
+    let (update_confirmed, wait_for_confirmation) = flume::bounded(1);
     thread::Builder::new()
         .name("kangaroo-ipc-broadcast".into())
         .spawn(move || {
             while let Ok(event) = events.recv() {
+                let update_ready = matches!(event, EngineEvent::UpdateReady {});
                 let Ok(payload) = serde_json::to_string(&WireMessage::Event { event }) else {
                     continue;
                 };
@@ -64,6 +67,14 @@ pub fn serve(
                         .and_then(|_| stream.flush())
                         .is_ok()
                 });
+                if update_ready {
+                    drop(list);
+                    // Let the client observe UpdateReady before process exit closes the socket.
+                    // A client that already quit cannot hold the drained server open.
+                    let _ = wait_for_confirmation.recv_timeout(std::time::Duration::from_secs(5));
+                    let _ = fs::remove_file(&shutdown_path);
+                    std::process::exit(0);
+                }
             }
         })
         .context("could not start the event broadcaster")?;
@@ -86,6 +97,7 @@ pub fn serve(
                     .expect("client list poisoned")
                     .push((id, writer));
                 let commands = commands.clone();
+                let update_confirmed = update_confirmed.clone();
                 let readers = clients.clone();
                 let _ = thread::Builder::new()
                     .name(format!("kangaroo-ipc-client-{id}"))
@@ -99,6 +111,11 @@ pub fn serve(
                                 continue;
                             }
                             match serde_json::from_str::<WireMessage>(&line) {
+                                Ok(WireMessage::Command {
+                                    command: Command::ConfirmUpdateReady,
+                                }) => {
+                                    let _ = update_confirmed.try_send(());
+                                }
                                 Ok(WireMessage::Command { command }) => {
                                     let _ = commands.send(command);
                                 }

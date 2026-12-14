@@ -2,6 +2,7 @@
 //! SQLite rows the dashboard reads.
 
 pub mod chain;
+mod contracts;
 pub mod inference;
 pub mod llm;
 pub mod stages;

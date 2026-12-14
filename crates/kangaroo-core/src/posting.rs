@@ -152,11 +152,42 @@ fn matching_words(value: &str) -> String {
         .join(" ")
 }
 
+/// Copy the richer description only between copies of the same requisition.
+fn preserve_description(kept: &mut Value, other: &Value) {
+    let Some(text) = other
+        .get("description")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            !s.trim().is_empty()
+                && !s
+                    .trim()
+                    .eq_ignore_ascii_case(other["title"].as_str().unwrap_or("").trim())
+        })
+    else {
+        return;
+    };
+    let current = kept
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let current_is_title = current
+        .trim()
+        .eq_ignore_ascii_case(kept["title"].as_str().unwrap_or("").trim());
+    if current_is_title || text.trim().chars().count() > current.trim().chars().count() {
+        kept["description"] = Value::String(text.to_owned());
+        kept["description_source"] = other
+            .get("description_source")
+            .or_else(|| other.get("source"))
+            .cloned()
+            .unwrap_or(Value::Null);
+    }
+}
+
 pub fn collapse_requisitions(postings: Vec<Value>) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut kept: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for p in postings {
+    for mut p in postings {
         let id = p.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
         let key = p
             .get("url")
@@ -164,9 +195,14 @@ pub fn collapse_requisitions(postings: Vec<Value>) -> Vec<Value> {
             .and_then(apply_signature)
             .map(|x| x.3);
         let Some(key) = key else {
-            if let std::collections::hash_map::Entry::Vacant(entry) = kept.entry(id.clone()) {
-                order.push(id);
-                let _ = entry.insert(p);
+            match kept.entry(id.clone()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    order.push(id);
+                    let _ = entry.insert(p);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    preserve_description(entry.get_mut(), &p);
+                }
             }
             continue;
         };
@@ -178,20 +214,41 @@ pub fn collapse_requisitions(postings: Vec<Value>) -> Vec<Value> {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if source_preference(src) < source_preference(old) {
-                let _ = kept.remove(&prior_id);
+                if let Some(previous) = kept.remove(&prior_id) {
+                    preserve_description(&mut p, &previous);
+                }
                 order.retain(|existing| existing != &prior_id);
                 if !kept.contains_key(&id) {
                     order.push(id.clone());
                 }
                 let _ = kept.insert(id.clone(), p);
                 let _ = keys.insert(key, id);
+            } else if let Some(previous) = kept.get_mut(&prior_id) {
+                preserve_description(previous, &p);
             }
         } else {
             let _ = keys.insert(key, id.clone());
             if !kept.contains_key(&id) {
                 order.push(id.clone());
             }
-            let _ = kept.entry(id).or_insert(p);
+            match kept.entry(id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(p);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    // A recognized URL may follow the same ID without one, but
+                    // do not join two distinct recognized requisitions.
+                    if entry
+                        .get()
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .and_then(apply_signature)
+                        .is_none()
+                    {
+                        preserve_description(entry.get_mut(), &p);
+                    }
+                }
+            }
         }
     }
     order
@@ -257,6 +314,37 @@ pub fn make_posting(
 mod tests {
     use super::*;
     use crate::locations::normalize;
+
+    #[test]
+    fn exact_requisition_merge_keeps_richer_description_in_either_order() {
+        let rich = serde_json::json!({"id":"rich", "source":"newgrad_json", "url":"https://boards.greenhouse.io/acme/jobs/123", "description":"Responsibilities and requirements", "description_source":"feed"});
+        let preferred = serde_json::json!({"id":"preferred", "source":"ats", "url":"https://boards.greenhouse.io/acme/jobs/123", "description":"Brief"});
+        for inputs in [
+            vec![rich.clone(), preferred.clone()],
+            vec![preferred.clone(), rich.clone()],
+        ] {
+            let result = collapse_requisitions(inputs);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0]["id"], "preferred");
+            assert_eq!(
+                result[0]["description"],
+                "Responsibilities and requirements"
+            );
+            assert_eq!(result[0]["description_source"], "feed");
+        }
+        let unrelated = serde_json::json!({"id":"other", "source":"ats", "url":"https://boards.greenhouse.io/acme/jobs/124", "description":"Different role"});
+        assert_eq!(collapse_requisitions(vec![preferred, unrelated]).len(), 2);
+    }
+
+    #[test]
+    fn same_id_without_signature_preserves_description() {
+        let first = serde_json::json!({"id":"p", "source":"feed", "url":"https://example.com/p", "description":""});
+        let second = serde_json::json!({"id":"p", "source":"board", "url":"https://example.com/p", "description":"Build software with Rust"});
+        let result = collapse_requisitions(vec![first, second]);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["description"], "Build software with Rust");
+        assert_eq!(result[0]["description_source"], "board");
+    }
 
     #[test]
     fn matching_keys_require_employer_day_and_specific_location() {
