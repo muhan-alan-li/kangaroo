@@ -10,8 +10,8 @@ __pycache__/
 .DS_Store
 *.swp
 
-# Rust build output.
-/target
+# Build output.
+/target/
 
 # The candidate's own inputs: candidate_profile.yaml, the resume PDFs, the transcript,
 # and the outreach voice and samples. Personal data -- never commit.
@@ -24,13 +24,13 @@ data/profile/
 # Generated local state: the dedupe ledger, cached postings and descriptions, briefs,
 # the outreach log, board health, the sweep cache, logs, and resume backups. Some of it
 # is personal (outreach.jsonl holds contacts).
-data/state/
+/data/state/
+
+# Cargo runs engine tests from the crate directory.
+/crates/kangaroo-engine/data/state/.scan.lock
 
 # Any PDF here is a personal document (resume, transcript).
 *.pdf
-
-# Rust build output.
-target/
 
 # Swift package workspace and build output.
 /macos/.build/

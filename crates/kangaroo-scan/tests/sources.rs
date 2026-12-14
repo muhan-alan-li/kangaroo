@@ -1,4 +1,4 @@
-//! Parser tests against the saved source responses in `fixtures/http/`.
+//! Parser tests against the saved source responses in `tests/fixtures/`.
 //! These are the S4 acceptance tests: each parser must match what Python sees
 //! in the same body.
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 fn fixture(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/http")
+        .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))

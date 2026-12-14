@@ -1,7 +1,7 @@
 # Saved source responses
 
-One real response per endpoint family the scan reads, for the S4/S5 parser tests
-(`docs/rust-app-plan.md` §16.3). Collected 2026-11-13, 17 requests in the order below,
+Saved endpoint responses for the [Rust source parser tests](../sources.rs).
+Collected 2026-11-13, 17 requests in the order below,
 about 90 seconds end to end.
 
 - One attempt per request, no retries, at least one second between requests (17 of the

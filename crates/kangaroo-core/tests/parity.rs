@@ -6,7 +6,7 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(
         &fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../fixtures/python")
+                .join("tests/fixtures")
                 .join(name),
         )
         .unwrap(),
