@@ -20,8 +20,6 @@ Set `DEVELOPER_DIR` if Xcode is installed outside `/Applications/Xcode.app`.
 make run        # build the menu-bar server and the app, then launch the app
 make run-server # run the menu-bar server in the foreground
 make check      # Rust formatting, Clippy and tests, plus the Swift integration test
-make import     # load the fixture state into data/state/kangaroo.db
-make db         # show what the database holds
 ```
 
 The Rust menu-bar server owns the engine and the database. The Swift app connects over a Unix
@@ -32,8 +30,9 @@ The local build is at `target/debug/Kangaroo.app`.
 The bundled Canada and US city catalog uses GeoNames data under CC BY 4.0.
 Regenerate the bundled role and city catalogs with `python3 macos/sync-profile-catalogs.py`.
 
-The status item and the dock tile show the kangaroo mark. `assets/make-icons.py` draws both files;
-`python3 assets/make-icons.py` writes them again after a shape change.
+Edit the Dock icon in `assets/AppIcon.icon` with Icon Composer. The menu bar and SwiftUI
+workspace share the template image in `assets/kangaroo-menubar.svg`. Run `make build`
+after editing either asset and restart the helper to load a new menu bar icon.
 
 The sidebar groups Postings, Shortlist and Applied alongside Health and Profile. Select a posting
 to see its brief, facts and cached description. In Postings, tick rows to generate briefs in a
@@ -52,9 +51,6 @@ The production Python server, Preact web client, scan container and user timers 
 | `make run` | Build both binaries and launch the desktop app |
 | `make run-server` | Run the menu-bar server in the foreground |
 | `make check` | Format check, clippy, every test |
-| `make import` | Load `fixtures/import_state` into the dev database |
-| `make db` | Show what the dev database holds |
-| `make reset-db` | Delete the dev database |
 
 The CLI does the same work without the app:
 
@@ -129,9 +125,7 @@ lets you run one by hand.
 ## Tests
 
 ```sh
-make fmt      # format every Rust crate with the pinned rustfmt
-make fmt-check # check formatting without editing files
-make test     # every crate
+cargo fmt --all # format every Rust crate with the pinned rustfmt
 make check    # format check, clippy, every test
 ```
 

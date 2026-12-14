@@ -24,7 +24,7 @@ on `main`.
 | `data/state/` | Gitignored. The Rust app keeps `kangaroo.db` (postings, the `seen` ledger, runs, descriptions, board health, briefs), `.scan.lock`, and the archived Python files: `last_scan.json`, `portal_feed.jsonl`, `descriptions.json`, `seen.jsonl`, `board_health.json`, `workday_sweep.json`, `sg_boards.json`, `applied.json`, `briefs/`, `scan.log`, `retry.log` |
 | `macos/` | SwiftUI desktop client, socket transport, bundled catalogs and app packaging |
 | `crates/` | The Rust backend and legacy GPUI reference: `kangaroo-core`, `kangaroo-db`, `kangaroo-protocol`, `kangaroo-scan`, `kangaroo-engine`, `kangaroo-brief`, `kangaroo-cli`, `kangaroo-server` (the menu-bar agent that owns the engine and SQLite), `kangaroo-app` (the GPUI client) |
-| `assets/` | The kangaroo mark: `make-icons.py` draws it, and the two PNGs are the menu-bar glyph and the dock tile |
+| `assets/` | `AppIcon.icon` is the SwiftUI Dock icon, `kangaroo-menubar.svg` is the shared menu bar and workspace mark, and `make-icons.py` draws the legacy GPUI tile |
 
 ## How a day runs
 
@@ -73,11 +73,11 @@ score bonus have one implementation and one YAML shape.
   belongs to the search and filtering flow. Relocation sets `accept_any_location` in the filter
   document, so location stops being a reason to drop a posting. Pay asks for a salary range
   (minimum and optional ceiling in CAD or USD) and per-country answers: authorized to work in
-  Canada and/or the US, sponsorship needed in Canada and/or the US, and TN eligibility. There
+  Canada and/or the US and sponsorship needed in Canada and/or the US. There
   are no company or title exclusion fields. The scan still filters on the range's minimum;
   the ceiling is carried into the filter document for the brief.
-- **After that the same fields are a page.** Profile sits under System and saves in place.
-  Its four native tabs are About you, Roles, Places, and Pay & eligibility. Each tab shows
+- **After setup, edit the same fields in Settings → Profile.** Profile saves in place.
+  Its four sections are About you, Roles, Places, and Pay & eligibility. Each section shows
   the same fields as its corresponding wizard step, with aligned labels and native menus,
   checkboxes, or radio buttons. Changing the city keeps the current selection until the
   candidate chooses a replacement or removes it. Save validates the full draft and selects
@@ -207,17 +207,16 @@ posting moves to Applied. No row is in two tabs. A failed brief stays in Open, s
 retries it.
 
 The table pane extends to the top of the dashboard. Its controls include a search field, a location
-selector and Scan Now. The pipeline footer shows scan status, and Health has the scan history.
+selector and Scan Now. The pipeline footer shows scan status.
 
-The navigation has Pipeline (Postings, Shortlist, Applied) and System (Health, Profile).
-Profile edits the same search that setup asked for. Kangaroo → Settings… (Command-comma)
-opens a separate window from the macOS app menu.
+The sidebar has Postings, Shortlist, and Applied. Kangaroo → Settings… (Command-comma)
+opens General, Profile, and Inference in a separate window.
 
 The inset table shows Select, Date Posted, Location, Title and Company in that order. The Select
 checkboxes appear in Postings and mark rows for a batch brief. The table displays ranked locations
 as plain text and separates rows with spacing. Selecting a row opens a pane on the right with
-the posting's own location text. `Esc` or the pane's close button clears the selection and gives
-the table the full width.
+Posting and Fit Brief views. Shortlist opens on Fit Brief. `Esc` or the pane's close button
+clears the selection and gives the table the full width.
 `PostingDetail` supplies the cached text, the salary and keyword fields, and the brief.
 
 The page size follows the window height, not a fixed count: the app divides the space left by

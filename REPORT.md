@@ -18,7 +18,7 @@ wins, because it describes what runs.
 and SQLite state as the previous desktop client. `make test-swift` tests the JSON-lines Unix
 socket contract against an isolated Rust server. The native app targets macOS 14 or later.
 The GPUI code under `crates/kangaroo-app` is a migration reference and can be built with
-`make legacy-app`. The Rust scan, scheduling, SQLite and brief engines remain the backend.
+`cargo build -p kangaroo-app`. The Rust scan, scheduling, SQLite and brief engines remain the backend.
 
 ### Visual design
 
@@ -32,7 +32,7 @@ The GPUI code under `crates/kangaroo-app` is a migration reference and can be bu
   · [Linear's interface refresh](https://linear.app/now/behind-the-latest-design-refresh)
   · [Linear brand guidelines](https://linear.app/brand)
 - Vercel's Geist organizes surfaces, borders, text contrast, and numeric typography into
-  a consistent system. Kangaroo uses fine table rules, aligned health metrics, and
+  a consistent system. Kangaroo uses fine table rules and
   tabular figures for counts and dates. [Vercel home](https://vercel.com/home)
   · [Geist color roles](https://vercel.com/geist/colors)
   · [Geist typography](https://vercel.com/geist/typography)
@@ -40,8 +40,7 @@ The GPUI code under `crates/kangaroo-app` is a migration reference and can be bu
 Kangaroo uses cool grays in light mode and graphite in dark mode, with a teal accent
 for the mark and primary workflow actions. A single workspace surface contains a compact
 toolbar, the posting list and the detail pane. Native system typography gives posting
-titles priority and keeps metadata quiet. The same palette carries through Health,
-Profile, setup, and Settings.
+titles priority and keeps metadata quiet. The same palette carries through setup and Settings.
 
 ## Crates
 
@@ -65,9 +64,6 @@ Profile, setup, and Settings.
 make run        # build both binaries and launch the desktop app
 make run-server # run the menu-bar server in the foreground
 make check      # format check, clippy, every test
-make import     # load fixtures/import_state into data/state/kangaroo.db
-make db         # show the contents
-make reset-db   # delete the database
 ```
 
 The server reads and writes `data/state/kangaroo.db` in the current directory. Pass
@@ -93,8 +89,8 @@ sibling `kangaroo-server` when none answers, then talks to it over that socket.
 
 The macOS status item has no GPUI form, so `kangaroo-server` writes it directly against AppKit
 through `objc2`. AppKit retains neither the item nor its target, so both live in `thread_local`
-storage. The item shows the kangaroo mark, not a word: `assets/kangaroo-menubar.png` as a template
-image, which the menu bar tints for the light and dark themes.
+storage. AppKit tints the template image in `assets/kangaroo-menubar.svg` for the current
+menu bar appearance and selection state.
 
 ## Profile and setup
 
@@ -169,7 +165,7 @@ supplies the words and the tiers; the matching code is unchanged.
   removing a file marks the form dirty, so the next save writes an empty buffer too.
   The panel is opened from a spawned task, not from the click handler: `runModal` spins a
   nested AppKit loop, which re-enters GPUI while its app is borrowed and aborts the process.
-- **After that** the same fields are the Profile page under System, with one Save. Its four
+- **After that** the legacy GPUI client puts the same fields on the Profile page under System, with one Save. Its four
   section boxes fold up from a keyboard-operable header with a chevron and `aria-expanded`;
   the wizard's boxes never collapse. Save is
   disabled while clean and during the write, and shows its status beside the button. The
@@ -195,28 +191,23 @@ supplies the words and the tiers; the matching code is unchanged.
   carry their own software defaults and are not yet profile-driven.
 - **Briefs** read the profile's resume path and name, so the prompt says whose resume it is.
 
-`--setup-step N` opens setup at a step and `--profile` opens the profile page; both exist for
+`--setup-step N` opens setup at a step and `--profile` opens Settings on Profile. Both exist for
 screenshots and manual checks.
 
 ## The mark
 
-`assets/make-icons.py` draws both images from one set of shapes, and the two binaries embed the
-results at build time. Re-run it after a shape change.
+The SwiftUI app icon is editable in Icon Composer at `assets/AppIcon.icon`.
+The macOS packaging script compiles it into `Assets.car` and a fallback
+`AppIcon.icns` for older macOS releases.
 
-| File | Use |
-|---|---|
-| `assets/kangaroo-menubar.png` | The status item: 40 pixels, black on transparent, a template image at 22 points |
-| `assets/kangaroo-app.png` | The dock tile: 1024 pixels, dark kangaroo on a warm gradient, on the macOS icon grid |
+The helper embeds `assets/kangaroo-menubar.svg` at compile time. The 22-point
+template has transparent cutouts for the face and a gap between the paws and the
+pouch. AppKit scales it down to fit shorter status buttons. The app also packages
+the same file as `KangarooMark.svg` for the dashboard and profile.
 
-The dock draws the image into a fixed slot, so the tile size sets the size on screen. The tile is
-856 of the 1024 pixels, which matches the other icons in the dock pixel for pixel. A full-bleed
-tile reads as oversized next to them.
-The status item asks for 22 points and falls back to `ScaleProportionallyDown`, so the glyph
-fills the button and never clips.
-
-The binaries are plain executables and not an `.app` bundle, so the dock tile comes from
-`NSApplication::setApplicationIconImage` in `kangaroo-app` (`src/brand.rs`). It is not a
-`CFBundleIconFile`.
+The legacy GPUI client sets its Dock tile through `NSApplication::setApplicationIconImage`
+in `kangaroo-app/src/brand.rs`. Run `python3 assets/make-icons.py` to regenerate its 1024-pixel
+`assets/kangaroo-app.png`.
 
 ## Architecture
 
@@ -242,12 +233,10 @@ asks for the rest when a row is clicked.
 
 ## The window
 
-The window controls sit above the navigation column. Navigation groups the three pipeline stages
-under Pipeline and the two system pages under System, with the count at the end of each stage row.
+The window controls sit above the navigation column. The sidebar lists Postings, Shortlist, and
+Applied, with the count at the end of each row.
 
-On macOS 26 and later the window follows Apple's *Adopting Liquid Glass* guidance. The sidebar
-tabs are buttons, and the active tab's capsule uses `.glassEffect` with interactivity; the rest of
-the sidebar stays plain. Older systems use a flat tint for the active tab.
+The sidebar tabs are buttons with a tinted background for the selected stage.
 
 The table fills an inset pane from the top to the bottom of the dashboard. The pane includes a search
 field for titles, companies and locations, a location selector and Scan Now. Dates appear as Today,
@@ -258,7 +247,7 @@ Selecting a row opens a second pane on the right.
 The page size follows the window height and accounts for the taller posting rows. Page navigation
 appears when the stage has more rows than the window holds.
 
-The SwiftUI Profile page uses four tabs for About you, Roles, Places, and Pay & eligibility.
+The Profile tab in Settings has four sections for About you, Roles, Places, and Pay & eligibility.
 The tabs share one draft and Save button. Validation selects the tab with the first invalid field.
 
 In the Open stage a column of ticks marks rows for a batch brief. `Brief` sends one `MakeBriefs`
@@ -266,17 +255,16 @@ for the ticked rows and clears the marks. A tick is drawn by the app, not by the
 table's own selection is one row, which is the row the panel shows. A finished brief moves the
 posting to Shortlisted, so the mark goes with it.
 
-The drawer puts the posting's title and its chips at the top, the facts and the posting text in
-a scrolling body, and the three actions in a footer that stays in view: `Open`, `Brief` and
-`Mark applied`. A brief sits above the facts: the verdict first, then the skills it names, the
-proposed resume edits, and the gaps.
+The right pane groups pay, posting date, and deadline above the posting summary. Listing
+metadata can be expanded below the summary. Fit Brief shows the verdict, evidence, and résumé
+suggestions, and opens first when selecting a row in Shortlist. Open Posting and Mark Applied or
+Undo Applied stay visible in the footer.
 
-The Health page shows the scan state, the board counts, the database path and the posting
-counts. Kangaroo → Settings… (Command-comma) opens a separate window with Light and Dark appearance, DeepSeek API-key setup through macOS Keychain, and an editable Scan shortcut. The legacy Filter shortcut remains in the saved preferences for wire compatibility.
+Kangaroo → Settings… (Command-comma) opens General, Profile, and Inference. The legacy Filter
+shortcut remains in the saved preferences for wire compatibility.
 
-`--settings` opens the Settings window, `--health` opens the dashboard on Health, and `--open-first` opens the drawer on
-the top posting once the first snapshot arrives. The three exist for screenshots and manual
-checks.
+`--settings` opens the Settings window. `--open-first` opens the pane on the top posting once
+the first snapshot arrives. Both exist for screenshots and manual checks.
 
 ### The palette, in two tints
 
