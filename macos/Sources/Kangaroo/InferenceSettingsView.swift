@@ -72,6 +72,8 @@ struct InferenceSettingsView: View {
                         .disabled(manualModel && model.inferenceModels.isEmpty)
                     }
                     Spacer()
+                    Button("Test Connection") { model.checkInference(draft, key: apiKey) }
+                        .disabled(!canLoad || draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.inferenceCheck == .saving)
                     Button("Save", action: save)
                         .buttonStyle(.borderedProminent)
                         .tint(palette.action)
@@ -81,12 +83,15 @@ struct InferenceSettingsView: View {
                 Text("Model")
             } footer: {
                 saveStatus
+                checkStatus
             }
             .disabled(!model.inferenceAvailable || model.providerSave == .saving)
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .disabled(!initialized || model.connection != .connected)
+        .onChange(of: draft) { _, _ in model.clearInferenceCheck() }
+        .onChange(of: apiKey) { _, _ in model.clearInferenceCheck() }
         .onChange(of: model.snapshot != nil) { _, _ in initializeDraft() }
         .onChange(of: model.catalogStatus) { _, status in
             if status == .saved && model.inferenceModels.count == 1 {
@@ -176,6 +181,16 @@ struct InferenceSettingsView: View {
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.circle")
                 .foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder
+    private var checkStatus: some View {
+        switch model.inferenceCheck {
+        case .idle: EmptyView()
+        case .saving: ProgressView("Testing generation…").controlSize(.small)
+        case .saved: Label("Generation succeeded with this model.", systemImage: "checkmark.circle")
+        case .failed(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
         }
     }
 

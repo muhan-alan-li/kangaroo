@@ -118,7 +118,14 @@ fn run_menu_bar(
 fn launch_app(destination: &str, socket_path: &std::path::Path) {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let executable = std::env::current_exe().ok();
-    let bundled = executable.as_ref().and_then(|path| path.ancestors().nth(3));
+    let bundled = executable.as_ref().and_then(|path| {
+        let app = path.ancestors().nth(3)?;
+        if app.file_name().and_then(|name| name.to_str()) == Some("KangarooHelper.app") {
+            path.ancestors().nth(6)
+        } else {
+            Some(app)
+        }
+    });
     let development = root.join("target/debug/Kangaroo.app");
     let app = bundled
         .filter(|path| path.extension().is_some_and(|ext| ext == "app"))

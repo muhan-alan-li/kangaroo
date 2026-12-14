@@ -1,8 +1,7 @@
 //! The Kangaroo mark, as macOS shows it outside the window.
 //!
-//! The binaries are plain executables, not an `.app` bundle, so the dock tile
-//! comes from `NSApplication` rather than from a `CFBundleIconFile`. The image
-//! is the same artwork the menu bar uses; `assets/make-icons.py` draws both.
+//! This legacy GPUI executable sets the dock tile through `NSApplication`.
+//! `assets/make-icons.py` draws its PNG.
 
 /// The dock tile: the kangaroo on the warm tile, 1024 pixels square.
 #[cfg(target_os = "macos")]

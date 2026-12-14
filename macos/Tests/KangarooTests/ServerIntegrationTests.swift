@@ -136,16 +136,20 @@ final class ServerIntegrationTests: XCTestCase {
         let socketPath = root.appendingPathComponent("test.sock").path
         let workspace = Workspace(root: root, socketPath: socketPath, server: nil)
 
-        let server = Process()
-        server.executableURL = executable
-        server.arguments = ["--headless", "--socket", socketPath, "--db", root.appendingPathComponent("test.db").path]
-        server.currentDirectoryURL = root
-        var environment = ProcessInfo.processInfo.environment
-        environment["KANGAROO_ROOT"] = root.path
-        // Keep the test away from the user's Keychain and any live provider call.
-        environment["DEEPSEEK_API_KEY"] = "test-placeholder"
-        server.environment = environment
-        try server.run()
+        func launchHelper() throws -> Process {
+            let helper = Process()
+            helper.executableURL = executable
+            helper.arguments = ["--headless", "--socket", socketPath, "--db", root.appendingPathComponent("test.db").path]
+            helper.currentDirectoryURL = root
+            var environment = ProcessInfo.processInfo.environment
+            environment["KANGAROO_ROOT"] = root.path
+            // Keep the test away from the user's Keychain and any live provider call.
+            environment["DEEPSEEK_API_KEY"] = "test-placeholder"
+            helper.environment = environment
+            try helper.run()
+            return helper
+        }
+        let server = try launchHelper()
         defer { if server.isRunning { server.terminate(); server.waitUntilExit() } }
 
         let model = AppModel(arguments: [])
@@ -178,6 +182,10 @@ final class ServerIntegrationTests: XCTestCase {
         try await eventually("model discovery reply") {
             model.catalogStatus == .failed("Enter a valid API URL.")
         }
+        model.checkInference(InferenceSettings(provider: .openAI, model: "fixture-model"), key: "")
+        try await eventually("inference check reply") {
+            model.inferenceCheck == .failed("Enter an API key.")
+        }
         let inference = InferenceSettings(provider: .custom, baseURL: "http://localhost:11434/v1", model: "fixture-model")
         model.saveInference(inference, key: "")
         try await eventually("inference acknowledgment") {
@@ -198,6 +206,23 @@ final class ServerIntegrationTests: XCTestCase {
         try await eventually("system appearance broadcast") {
             model.appearance == .system && model.snapshot?.settings["tint"] == .string("system")
         }
+
+        let handoff = Task { try await model.prepareForUpdate() }
+        defer { handoff.cancel() }
+        try await eventually("old helper exits after draining") { !server.isRunning }
+        try await handoff.value
+        XCTAssertEqual(server.terminationStatus, 0)
+
+        let replacement = try launchHelper()
+        defer { if replacement.isRunning { replacement.terminate(); replacement.waitUntilExit() } }
+        let updated = AppModel(arguments: [])
+        updated.start(in: workspace)
+        try await eventually("profile and settings on replacement helper") {
+            updated.snapshot?.profile?.candidate.name == "Test Candidate"
+                && updated.scanShortcut == "cmd-shift-r"
+                && updated.snapshot?.inference == inference
+        }
+        XCTAssertNotEqual(model.connection, .connected)
     }
 
     @MainActor

@@ -64,10 +64,12 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var recording: ShortcutAction?
     @State private var shortcutError: String?
-    @State private var pane: Pane = .general
+    @State private var pane: Pane = ProcessInfo.processInfo.arguments.contains("--profile") ? .profile : .general
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     private var palette = WorkspacePalette()
 
-    private enum Pane { case general, inference }
+    private enum Pane { case general, profile, inference }
 
     private enum ShortcutAction: String, CaseIterable, Identifiable {
         case scan = "Scan now"
@@ -85,6 +87,9 @@ struct SettingsView: View {
             general
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(Pane.general)
+            profile
+                .tabItem { Label("Profile", systemImage: "person.crop.circle") }
+                .tag(Pane.profile)
             InferenceSettingsView(model: model)
                 .tabItem { Label("Inference", systemImage: "sparkles") }
                 .tag(Pane.inference)
@@ -93,6 +98,37 @@ struct SettingsView: View {
         .background(palette.canvas)
         .onChange(of: pane) { _, _ in stopRecording() }
         .onDisappear(perform: stopRecording)
+    }
+
+    @ViewBuilder private var profile: some View {
+        if model.snapshot == nil {
+            switch model.connection {
+            case .connecting, .connected:
+                ProgressView("Connecting to Kangaroo…")
+            case .disconnected(let reason):
+                ContentUnavailableView {
+                    Label("Server Unavailable", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text(reason)
+                } actions: {
+                    Button("Try Again", action: model.refresh)
+                }
+            }
+        } else if model.setupRequired {
+            ContentUnavailableView {
+                Label("Profile Setup", systemImage: "person.crop.circle")
+            } actions: {
+                Button("Open Setup", action: openSetup)
+            }
+        } else {
+            ProfileEditor(model: model, onboarding: false, openSetup: openSetup)
+        }
+    }
+
+    private func openSetup() {
+        model.walkThroughSetup()
+        openWindow(id: "dashboard")
+        dismiss()
     }
 
     private var general: some View {

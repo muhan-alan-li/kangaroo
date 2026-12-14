@@ -35,3 +35,6 @@ target/
 # Swift package workspace and build output.
 /macos/.build/
 /macos/.swiftpm/
+
+# Local alpha release settings
+/macos/.env.alpha

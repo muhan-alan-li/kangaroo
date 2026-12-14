@@ -398,6 +398,7 @@ struct EventEnvelope: Decodable {
     let event: Event
 
     enum Event: Decodable {
+        case updateReady
         case dashboard(DashboardSnapshot)
         case postingDetail(PostingDetail)
         case scanStatus(ScanState)
@@ -406,6 +407,7 @@ struct EventEnvelope: Decodable {
         case profileSaved(Outcome)
         case inferenceModels(ModelCatalog)
         case inferenceSaved(InferenceOutcome)
+        case inferenceChecked(InferenceOutcome)
         case error(Failure)
         case unsupported
 
@@ -430,14 +432,16 @@ struct EventEnvelope: Decodable {
         struct Failure: Decodable { let message: String; let source: String }
 
         private enum Variant: String, CodingKey {
+            case updateReady = "UpdateReady"
             case dashboard = "Dashboard", postingDetail = "PostingDetail", scanStatus = "ScanStatus"
             case briefUpdated = "BriefUpdated", resume = "Resume", profileSaved = "ProfileSaved"
-            case inferenceModels = "InferenceModels", inferenceSaved = "InferenceSaved", error = "Error"
+            case inferenceModels = "InferenceModels", inferenceSaved = "InferenceSaved", inferenceChecked = "InferenceChecked", error = "Error"
         }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Variant.self)
             switch values.allKeys.first {
+            case .updateReady: self = .updateReady
             case .dashboard: self = try .dashboard(values.decode(DashboardSnapshot.self, forKey: .dashboard))
             case .postingDetail: self = try .postingDetail(values.decode(PostingDetail.self, forKey: .postingDetail))
             case .scanStatus: self = try .scanStatus(values.decode(ScanState.self, forKey: .scanStatus))
@@ -446,6 +450,7 @@ struct EventEnvelope: Decodable {
             case .profileSaved: self = try .profileSaved(values.decode(Outcome.self, forKey: .profileSaved))
             case .inferenceModels: self = try .inferenceModels(values.decode(ModelCatalog.self, forKey: .inferenceModels))
             case .inferenceSaved: self = try .inferenceSaved(values.decode(InferenceOutcome.self, forKey: .inferenceSaved))
+            case .inferenceChecked: self = try .inferenceChecked(values.decode(InferenceOutcome.self, forKey: .inferenceChecked))
             case .error: self = try .error(values.decode(Failure.self, forKey: .error))
             case nil: self = .unsupported
             }

@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-"""Draw the Kangaroo marks from one set of shapes.
+"""Draw assets/kangaroo-app.png for the legacy GPUI app.
 
-Two outputs, both PNG, both from the same silhouette:
-
-  assets/kangaroo-menubar.png   36x36, black on transparent, used as a macOS
-                                template image, so the menu bar tints it.
-  assets/kangaroo-app.png       1024x1024 dock icon, warm gradient behind a
-                                dark kangaroo, on the macOS rounded square.
-
-Run it again after a shape change:
-
-    python3 assets/make-icons.py
+The SwiftUI app uses AppIcon.icon and kangaroo-menubar.svg directly.
 """
 
 import math
@@ -168,17 +159,10 @@ ARMS = [
 CUTS = []
 
 
-def shapes(compact=False):
-    """Solid parts, and the cuts that go with them.
-
-    `compact` is the menu-bar mark: no far arm, ears further apart, a little
-    heavier, so the glyph still reads at 18 points.
-    """
+def shapes():
+    """Solid parts, and the cuts that go with them."""
     solid = [catmull(OUTLINE)]
     for axis, widths, tip in EARS:
-        if compact:
-            axis = [(x - 10, y) for x, y in axis]
-            widths = [w + 6 for w in widths]
         solid.extend(capsule(axis, widths))
         solid.append(ellipse(axis[-1][0], axis[-1][1], tip, tip))
     for axis, widths, paw, radius in ARMS:
@@ -187,13 +171,13 @@ def shapes(compact=False):
     return solid, CUTS
 
 
-def mask(size, compact=False):
+def mask(size):
     """Return an L mask of the silhouette at `size` pixels."""
     big = size * SS
     scale = big / UNIT
     image = Image.new("L", (big, big), 0)
     draw = ImageDraw.Draw(image)
-    solid, cuts = shapes(compact)
+    solid, cuts = shapes()
 
     def scaled(points):
         return [(x * scale, y * scale) for x, y in points]
@@ -216,23 +200,7 @@ def trim(mask_image, box, size):
     return canvas.resize((size, size), Image.LANCZOS)
 
 
-MENUBAR_BOX = (40, 44, 960, 960)      # the glyph alone, tight
 APP_BOX = (24, 24, 976, 976)          # the glyph, padded for the dock tile
-
-
-def write_menubar():
-    # The glyph sits in a 40 pixel tile with a 2 pixel margin all round. The
-    # menu bar is 22 points tall and the item does not centre the image, so the
-    # margin keeps the tail and the feet off the edge.
-    size = 40
-    inset = 2
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    glyph = trim(mask(512, compact=True), MENUBAR_BOX, size - inset * 2)
-    black = Image.new("RGBA", (size - inset * 2, size - inset * 2), (0, 0, 0, 255))
-    image.paste(black, (inset, inset), glyph)
-    path = os.path.join(HERE, "kangaroo-menubar.png")
-    image.save(path)
-    print("wrote", path, image.size)
 
 
 def rounded_square(size, radius, top, bottom):
@@ -273,5 +241,4 @@ def write_app():
 
 
 if __name__ == "__main__":
-    write_menubar()
     write_app()

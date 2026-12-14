@@ -4,8 +4,6 @@ private enum DashboardSection: String, CaseIterable, Identifiable {
     case postings = "Postings"
     case shortlist = "Shortlist"
     case applied = "Applied"
-    case health = "Health"
-    case profile = "Profile"
 
     var id: Self { self }
 
@@ -14,15 +12,6 @@ private enum DashboardSection: String, CaseIterable, Identifiable {
         case .postings: "tray"
         case .shortlist: "bookmark"
         case .applied: "checkmark.circle"
-        case .health: "waveform.path.ecg"
-        case .profile: "person.crop.circle"
-        }
-    }
-
-    var isPipeline: Bool {
-        switch self {
-        case .postings, .shortlist, .applied: true
-        case .health, .profile: false
         }
     }
 
@@ -31,7 +20,6 @@ private enum DashboardSection: String, CaseIterable, Identifiable {
         case .postings: "New matches appear here after a scan."
         case .shortlist: "Generate a brief for a posting to shortlist it."
         case .applied: "Mark a posting applied after you apply on the employer’s site."
-        case .health, .profile: ""
         }
     }
 
@@ -40,7 +28,6 @@ private enum DashboardSection: String, CaseIterable, Identifiable {
         case .postings: "No Postings"
         case .shortlist: "No Shortlisted Postings"
         case .applied: "No Applied Postings"
-        case .health, .profile: ""
         }
     }
 
@@ -50,14 +37,13 @@ private enum DashboardSection: String, CaseIterable, Identifiable {
         case .postings: return snapshot.open
         case .shortlist: return snapshot.shortlisted
         case .applied: return snapshot.applied
-        case .health, .profile: return []
         }
     }
 }
 
 struct DashboardView: View {
     @ObservedObject var model: AppModel
-    @State private var section: DashboardSection? = DashboardView.initialSection
+    @State private var section: DashboardSection = .postings
     @State private var forceSetupOnLaunch = DashboardView.hasSetupPreview
     @State private var openFirstOnLaunch = ProcessInfo.processInfo.arguments.contains("--open-first")
     @State private var searchText = ""
@@ -76,21 +62,12 @@ struct DashboardView: View {
     private let columnHeaderHeight: CGFloat = 33
     private let paginationHeight: CGFloat = 32
 
-    private static var initialSection: DashboardSection {
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--health") { return .health }
-        if arguments.contains("--profile") { return .profile }
-        return .postings
-    }
-
     private static var hasSetupPreview: Bool {
         let arguments = ProcessInfo.processInfo.arguments
         guard let raw = arguments.drop(while: { $0 != "--setup-step" }).dropFirst().first,
               let step = Int(raw) else { return false }
         return (0...4).contains(step)
     }
-
-    private var activeSection: DashboardSection { section ?? .postings }
 
     private var isConnected: Bool {
         if case .connected = model.connection { return true }
@@ -120,7 +97,7 @@ struct DashboardView: View {
     private var filteredRows: [PostingRow] {
         let terms = searchText.split(whereSeparator: \.isWhitespace)
         let labels = tierLabels
-        let rows = activeSection.rows(from: model.snapshot).filter { row in
+        let rows = section.rows(from: model.snapshot).filter { row in
             guard locationSelection?.matches(row) ?? true else { return false }
             guard !terms.isEmpty else { return true }
             let fields = [row.title, row.company, row.normalizedLocationText, row.location, row.tier.flatMap { labels[$0] }]
@@ -217,27 +194,21 @@ struct DashboardView: View {
     }
 
     private var workspace: some View {
-        Group {
-            switch activeSection {
-            case .postings, .shortlist, .applied: pipeline
-            case .health: DashboardHealthView(model: model)
-            case .profile: ProfileEditor(model: model, onboarding: false)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if case .disconnected(let reason) = model.connection {
-                HStack {
-                    Label(reason, systemImage: "exclamationmark.circle")
-                        .font(.callout)
-                    Spacer()
-                    Button("Reconnect", action: model.refresh)
+        pipeline
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if case .disconnected(let reason) = model.connection {
+                    HStack {
+                        Label(reason, systemImage: "exclamationmark.circle")
+                            .font(.callout)
+                        Spacer()
+                        Button("Reconnect", action: model.refresh)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(palette.recessed)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(palette.recessed)
             }
-        }
     }
 
     private func filtersChanged() {
@@ -273,12 +244,7 @@ struct DashboardView: View {
             .accessibilityElement(children: .combine)
 
             sidebarHeading("Pipeline")
-            ForEach([DashboardSection.postings, .shortlist, .applied]) { item in
-                sidebarTab(item)
-            }
-            sidebarHeading("System")
-                .padding(.top, 20)
-            ForEach([DashboardSection.health, .profile]) { item in
+            ForEach(DashboardSection.allCases) { item in
                 sidebarTab(item)
             }
             Spacer(minLength: 0)
@@ -300,7 +266,7 @@ struct DashboardView: View {
     }
 
     private func sidebarTab(_ item: DashboardSection) -> some View {
-        let selected = activeSection == item
+        let selected = section == item
         let count = item.rows(from: model.snapshot).count
         return Button {
             section = item
@@ -315,13 +281,11 @@ struct DashboardView: View {
                         .fontWeight(selected ? .semibold : .regular)
                         .lineLimit(1)
                 }
-                if item.isPipeline {
-                    Spacer(minLength: 7)
-                    Text(count, format: .number)
-                        .font(WorkspaceType.metadata)
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
-                }
+                Spacer(minLength: 7)
+                Text(count, format: .number)
+                    .font(WorkspaceType.metadata)
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(1)
             }
             .font(.callout)
             .padding(.horizontal, 8)
@@ -337,7 +301,7 @@ struct DashboardView: View {
             else if hoveredSection == item { hoveredSection = nil }
         }
         .accessibilityLabel(item.rawValue)
-        .accessibilityValue(item.isPipeline ? count.formatted() : "")
+        .accessibilityValue(count.formatted())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -359,7 +323,7 @@ struct DashboardView: View {
 
     private var pipeline: some View {
         GeometryReader { geometry in
-            let detailWidth = min(430, max(276, geometry.size.width * 0.37))
+            let detailWidth = min(500, max(316, geometry.size.width * 0.42))
             let tableWidth = geometry.size.width - (selectedID == nil ? 0 : detailWidth + 1)
             VStack(spacing: 0) {
                 pipelineControls
@@ -381,8 +345,10 @@ struct DashboardView: View {
     private func postingPane(id: String) -> some View {
         Group {
             if let detail = model.postingDetail, detail.row.id == id {
-                DashboardPostingDetail(model: model, detail: detail) { selectedID = nil }
-                    .id(id)
+                DashboardPostingDetail(model: model, detail: detail, showsBrief: section == .shortlist) {
+                    selectedID = nil
+                }
+                .id(id)
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -412,7 +378,7 @@ struct DashboardView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
-            if activeSection == .postings || hasScanStatus {
+            if section == .postings || hasScanStatus {
                 WorkspaceRule()
                 statusBar
             }
@@ -421,7 +387,7 @@ struct DashboardView: View {
 
     private var pipelineControls: some View {
         HStack(spacing: 8) {
-            WorkspaceTitle(title: activeSection.rawValue)
+            WorkspaceTitle(title: section.rawValue)
             Spacer(minLength: 12)
             searchField
                 .frame(minWidth: 138, maxWidth: 264)
@@ -486,7 +452,7 @@ struct DashboardView: View {
 
     private var locationChoices: some View {
         let terms = locationQuery.split(whereSeparator: \.isWhitespace)
-        let available = terms.isEmpty ? [] : Set(activeSection.rows(from: model.snapshot).flatMap {
+        let available = terms.isEmpty ? [] : Set(section.rows(from: model.snapshot).flatMap {
             $0.normalizedLocation?.filters ?? []
         })
         let matching = available.filter { option in
@@ -586,14 +552,14 @@ struct DashboardView: View {
                     }
                 }
             } else {
-                ContentUnavailableView(activeSection.emptyTitle, systemImage: activeSection.icon,
-                                       description: Text(activeSection.emptyMessage))
+                ContentUnavailableView(section.emptyTitle, systemImage: section.icon,
+                                       description: Text(section.emptyMessage))
             }
         }
     }
 
     private func table(_ rows: [PostingRow], width: CGFloat, rowHeight: CGFloat, compact: Bool) -> some View {
-        let columns = PostingColumnLayout(width: width, compact: compact, showsSelection: activeSection == .postings)
+        let columns = PostingColumnLayout(width: width, compact: compact, showsSelection: section == .postings)
         return VStack(spacing: 0) {
             postingLine(
                 columns,
@@ -704,13 +670,13 @@ struct DashboardView: View {
 
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if activeSection == .postings, !markedOpenIDs.isEmpty, model.snapshot?.briefsEnabled != true {
+            if section == .postings, !markedOpenIDs.isEmpty, model.snapshot?.briefsEnabled != true {
                 Text("Configure an inference provider in Settings to generate briefs.")
             }
             HStack {
                 scanStatus.font(WorkspaceType.metadata).lineLimit(1)
                 Spacer(minLength: 8)
-                if activeSection == .postings { briefControls.fixedSize() }
+                if section == .postings { briefControls.fixedSize() }
             }
         }
         .font(.callout)
@@ -751,7 +717,7 @@ struct DashboardView: View {
     private func openFirstPosting(_ id: String) {
         guard !model.setupRequired, !forceSetupOnLaunch else { return }
         openFirstOnLaunch = false
-        if activeSection != .postings {
+        if section != .postings {
             section = .postings
             // The section change clears the old selection before opening the row.
             Task { @MainActor in selectedID = id }
@@ -767,10 +733,10 @@ private struct PostingColumnLayout {
     let showsSelection: Bool
 
     var inset: CGFloat { compact ? 10 : 16 }
-    var spacing: CGFloat { compact ? 8 : 14 }
+    var spacing: CGFloat { compact ? 7 : 14 }
     var selection: CGFloat { compact ? 20 : 38 }
-    var date: CGFloat { compact ? 63 : 82 }
-    var location: CGFloat { compact ? 84 : min(230, width * 0.205) }
+    var date: CGFloat { compact ? 55 : 82 }
+    var location: CGFloat { compact ? 72 : min(230, width * 0.205) }
     var company: CGFloat { compact ? 64 : min(155, width * 0.145) }
 }
 

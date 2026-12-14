@@ -4,6 +4,7 @@ import SwiftUI
 @main
 @MainActor
 struct KangarooApp: App {
+    @NSApplicationDelegateAdaptor(UpdateController.self) private var updates
     @StateObject private var model = AppModel()
 
     var body: some Scene {
@@ -13,20 +14,37 @@ struct KangarooApp: App {
                 .frame(minWidth: 850, minHeight: 550)
                 .ignoresSafeArea(.container, edges: .top)
                 .task {
-                    if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "png") {
-                        NSApp.applicationIconImage = NSImage(contentsOf: url)
-                    }
+                    updates.model = model
                     model.start()
                 }
         }
         .defaultSize(width: 1240, height: 780)
         .windowStyle(.hiddenTitleBar)
-        .commands { PostingCommands(model: model) }
+        .commands {
+            UpdateCommands(updates: updates)
+            PostingCommands(model: model)
+        }
 
         Settings {
             SettingsView(model: model)
                 .preferredColorScheme(model.appearance.colorScheme)
-                .task { model.start() }
+                .task {
+                    updates.model = model
+                    model.start()
+                }
+        }
+    }
+}
+
+private struct UpdateCommands: Commands {
+    @ObservedObject var updates: UpdateController
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if updates.isConfigured {
+                Button("Check for Updates…") { updates.checkForUpdates() }
+                    .disabled(!updates.canCheckForUpdates)
+            }
         }
     }
 }
@@ -42,7 +60,8 @@ private struct DashboardScene: View {
             .onAppear {
                 guard !processedArguments else { return }
                 processedArguments = true
-                if ProcessInfo.processInfo.arguments.contains("--settings") { openSettings() }
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("--settings") || arguments.contains("--profile") { openSettings() }
             }
             .onOpenURL { url in
                 guard url.scheme == "kangaroo" else { return }

@@ -7,12 +7,14 @@ import UniformTypeIdentifiers
 struct ProfileEditor: View {
     @ObservedObject var model: AppModel
     let onboarding: Bool
+    let openSetup: (() -> Void)?
     @State private var draft: Draft
     @State private var baseline: Draft
     @State private var submitted: Draft?
     @State private var step: Step
     @State private var visited: Step
     @State private var profileTab: Step = .you
+    @State private var choosingKind = false
     @State private var profileValidationRequest: UUID?
     @State private var issue: Issue?
     @State private var resumeIssue: String?
@@ -24,11 +26,10 @@ struct ProfileEditor: View {
     @FocusState private var focus: Field?
     private var palette = WorkspacePalette()
 
-    private let profileLabelWidth: CGFloat = 138
-
-    init(model: AppModel, onboarding: Bool) {
+    init(model: AppModel, onboarding: Bool, openSetup: (() -> Void)? = nil) {
         self.model = model
         self.onboarding = onboarding
+        self.openSetup = openSetup
         let draft = Draft(model.snapshot?.profile ?? Profile())
         _draft = State(initialValue: draft)
         _baseline = State(initialValue: draft)
@@ -114,19 +115,22 @@ struct ProfileEditor: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    WorkspaceTitle(title: step.title)
+                    ProfileStyleTitle(title: step.title)
                         .focusable()
                         .focusEffectDisabled()
                         .focused($focus, equals: .heading)
                     Spacer()
                     WorkspaceMark()
                 }
-                .padding(20)
+                .frame(height: 24)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
                 WorkspaceRule()
                 ScrollViewReader { proxy in
                     ScrollView {
-                        fields(step)
-                            .padding(20)
+                        wizardFields
+                            .id(Field.panel)
+                            .padding(28)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .onAppear { wizardScroll = proxy }
@@ -155,6 +159,11 @@ struct ProfileEditor: View {
         .onAppear { focus = .heading }
     }
 
+    @ViewBuilder
+    private var wizardFields: some View {
+        if step == .review { review } else { fields(step) }
+    }
+
     private func stepMarker(_ item: Step) -> some View {
         VStack(spacing: 4) {
             Text(item.rawValue + 1, format: .number)
@@ -173,11 +182,12 @@ struct ProfileEditor: View {
 
     private var profile: some View {
         VStack(alignment: .leading, spacing: 16) {
-            WorkspaceTitle(title: "Profile")
             profileTabs.modifier(WorkspacePanel())
             HStack {
-                Button("Walk through setup", action: model.walkThroughSetup)
-                    .disabled(saving)
+                if let openSetup {
+                    Button("Walk through setup", action: openSetup)
+                        .disabled(saving)
+                }
                 Spacer()
                 saveStatus
                 Button("Save", action: save)
@@ -188,7 +198,7 @@ struct ProfileEditor: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 22)
+        .padding(.top, 16)
         .padding(.bottom, 16)
         .frame(maxWidth: 808)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -220,7 +230,7 @@ struct ProfileEditor: View {
         ScrollViewReader { proxy in
             ScrollView {
                 fields(item)
-                    .padding(24)
+                    .padding(28)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .task(id: profileValidationRequest) {
@@ -251,10 +261,7 @@ struct ProfileEditor: View {
     }
 
     private func fields(_ section: Step) -> some View {
-        VStack(alignment: .leading, spacing: onboarding ? 16 : 20) {
-            if onboarding {
-                Color.clear.frame(height: 0).id(Field.panel).accessibilityHidden(true)
-            }
+        VStack(alignment: .leading, spacing: onboarding ? 18 : 20) {
             if ProfileCatalog.bundled == nil {
                 Label("The role and city catalogs could not be loaded.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
@@ -264,7 +271,7 @@ struct ProfileEditor: View {
             case .roles: roles
             case .places: places
             case .pay: pay
-            case .review: review
+            case .review: EmptyView()
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -305,21 +312,28 @@ struct ProfileEditor: View {
     @ViewBuilder
     private var roles: some View {
         field("Kind of work", .kind) {
-            if onboarding {
+            if let kind = draft.kind, !choosingKind {
+                HStack {
+                    Text(ProfileCatalog.bundled?.roles.kinds.first { $0.key == kind }?.label ?? "Other — I’ll type titles")
+                    Spacer()
+                    Button("Change") { choosingKind = true }
+                        .accessibilityLabel("Change kind of work")
+                }
+            } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), alignment: .leading)], alignment: .leading, spacing: 6) {
                     if let catalog = ProfileCatalog.bundled {
                         ForEach(catalog.roles.kinds) { kind in
-                            choice(kind.label, selected: draft.kind == kind.key, help: kind.blurb) { chooseKind(kind.key) }
+                            CanvasTileChoice(title: kind.label, selected: draft.kind == kind.key) { chooseKind(kind.key) }
+                                .help(kind.blurb)
                         }
                     }
-                    choice("Other — I’ll type titles", selected: draft.kind == "other") { chooseKind("other") }
+                    CanvasTileChoice(title: "Other — I’ll type titles", selected: draft.kind == "other") { chooseKind("other") }
                 }
                 .focusable().focused($focus, equals: .kind)
                 .accessibilityLabel("Kind of work")
-            } else {
-                kindPicker
             }
         }
+
         if let kind = draft.kind, kind != "other" {
             field("Areas", .areas) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: onboarding ? 195 : 150), alignment: .leading)],
@@ -373,30 +387,15 @@ struct ProfileEditor: View {
             }
         }
         field("Ignore postings older than", .age) {
-            HStack {
-                TextField("Ignore postings older than", text: $draft.age, prompt: Text("7"))
-                    .accessibilityLabel("Maximum posting age in days")
-                    .frame(width: 70).focused($focus, equals: .age)
-                    .onSubmit { if onboarding { advance() } }
-                Text("days").foregroundStyle(.secondary)
-            }
+            CanvasAgePresets(age: $draft.age) { ageInput }
         }
     }
 
-    private var kindPicker: some View {
-        Picker("Kind of work", selection: Binding(get: { draft.kind ?? "" }, set: { chooseKind($0) })) {
-            Text("Choose a kind of work").tag("").disabled(true)
-            ForEach(ProfileCatalog.bundled?.roles.kinds ?? []) { kind in
-                Text(kind.label).tag(kind.key)
-            }
-            Divider()
-            Text("Other — I’ll type titles").tag("other")
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .accessibilityLabel("Kind of work")
-        .help(ProfileCatalog.bundled?.roles.kinds.first { $0.key == draft.kind }?.blurb ?? "Choose a kind of work")
-        .focused($focus, equals: .kind)
+    private var ageInput: some View {
+        TextField("Ignore postings older than", text: $draft.age, prompt: Text("7"))
+            .accessibilityLabel("Maximum posting age in days")
+            .frame(width: 70).focused($focus, equals: .age)
+            .onSubmit { if onboarding { advance() } }
     }
 
     @ViewBuilder
@@ -490,10 +489,10 @@ struct ProfileEditor: View {
         }
         if !onboarding { Divider() }
         field("How you want to work", .arrangements) {
-            choiceGroup(minimumWidth: 100) {
-                arrangement("Remote", "remote")
-                arrangement("Hybrid", "hybrid")
-                arrangement("In person", "in_person")
+            HStack(spacing: 8) {
+                arrangementTile("Remote", "remote")
+                arrangementTile("Hybrid", "hybrid")
+                arrangementTile("In person", "in_person")
             }
             .focusable().focused($focus, equals: .arrangements)
             .accessibilityElement(children: .contain)
@@ -501,7 +500,7 @@ struct ProfileEditor: View {
         }
         if draft.profile.places.arrangements.contains("remote") {
             field("Remote locations", .remote) {
-                choiceGroup {
+                HStack(spacing: 8) {
                     toggleChoice("Canada or anywhere", $draft.profile.places.remote.canada)
                     toggleChoice("US-only", $draft.profile.places.remote.us)
                 }
@@ -511,67 +510,40 @@ struct ProfileEditor: View {
             }
         }
         field("Relocation", .relocate) {
-            if onboarding {
-                HStack {
-                    choice("Stay near this city", selected: !draft.profile.places.relocate) {
-                        draft.profile.places.relocate = false
-                    }
-                    choice("Willing to relocate", selected: draft.profile.places.relocate) {
-                        draft.profile.places.relocate = true
-                    }
+            HStack {
+                choice("Stay near this city", selected: !draft.profile.places.relocate) {
+                    draft.profile.places.relocate = false
                 }
-            } else {
-                Picker("Relocation", selection: $draft.profile.places.relocate) {
-                    Text("Stay near this city").tag(false)
-                    Text("Willing to relocate").tag(true)
+                choice("Willing to relocate", selected: draft.profile.places.relocate) {
+                    draft.profile.places.relocate = true
                 }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
-                .accessibilityLabel("Relocation")
             }
         }
         Text("City data: GeoNames, CC-BY 4.0")
             .font(.caption).foregroundStyle(.secondary)
-            .padding(.leading, onboarding ? 0 : profileLabelWidth + 20)
     }
 
     @ViewBuilder
     private var pay: some View {
         field("Salary range", .salary, optional: true) {
-            HStack(alignment: .top, spacing: 12) {
-                salaryInput("Minimum", text: $draft.minimum, field: .salary)
-                    .onSubmit { focus = .maximum }
-                if onboarding { Text("to").foregroundStyle(.secondary) }
-                salaryInput("Maximum", text: $draft.maximum, field: .maximum)
-                    .onSubmit { if onboarding { advance() } }
-                if onboarding { currencyPicker }
-            }
+            CanvasSalaryLayout { salaryControls }
         }
-        if !onboarding {
-            field("Currency", .currency) {
-                currencyPicker
-            }
-            Divider()
+        field("Work eligibility", .authorization) {
+            CanvasEligibilityGroups(canadaAuthorized: $draft.profile.eligibility.canada_authorized,
+                canadaSponsorship: $draft.profile.eligibility.canada_needs_sponsorship,
+                usAuthorized: $draft.profile.eligibility.us_authorized,
+                usSponsorship: $draft.profile.eligibility.us_needs_sponsorship)
         }
-        field("Authorized to work in", .authorization) {
-            choiceGroup {
-                toggleChoice("Canada", $draft.profile.eligibility.canada_authorized)
-                toggleChoice("United States", $draft.profile.eligibility.us_authorized)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Authorized to work in")
-        }
-        field("Need sponsorship in", .sponsorship) {
-            choiceGroup {
-                toggleChoice("Canada", $draft.profile.eligibility.canada_needs_sponsorship)
-                toggleChoice("United States", $draft.profile.eligibility.us_needs_sponsorship)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Need sponsorship in")
-        }
-        field("US status", .tn) {
-            toggleChoice("TN eligible", $draft.profile.eligibility.tn_eligible)
-        }
+    }
+
+    @ViewBuilder
+    private var salaryControls: some View {
+        salaryInput("Minimum", text: $draft.minimum, field: .salary)
+            .onSubmit { focus = .maximum }
+        if onboarding { Text("to").foregroundStyle(.secondary) }
+        salaryInput("Maximum", text: $draft.maximum, field: .maximum)
+            .onSubmit { if onboarding { advance() } }
+        currencyPicker
     }
 
     private var currencyPicker: some View {
@@ -603,7 +575,7 @@ struct ProfileEditor: View {
         .frame(width: 124, alignment: .leading)
     }
 
-    private var review: some View {
+    private var reviewDetails: [(String, String)] {
         let profile = draft.value
         let roles = profile.targets.families.map { key in
             ProfileCatalog.bundled?.roles.families.first { $0.key == key }?.label ?? key
@@ -628,7 +600,7 @@ struct ProfileEditor: View {
         let sponsorship = countries(
             canada: profile.eligibility.canada_needs_sponsorship, us: profile.eligibility.us_needs_sponsorship
         )
-        let details = [
+        return [
             ("Name", profile.candidate.name),
             ("Personal site", profile.candidate.personal_site ?? "—"),
             ("LinkedIn", profile.candidate.linkedin ?? "—"),
@@ -643,12 +615,14 @@ struct ProfileEditor: View {
             ("Salary range", salarySummary(profile.comp)),
             ("Work authorization", authorization),
             ("Sponsorship needed", sponsorship),
-            ("TN eligibility", profile.eligibility.tn_eligible ? "Yes" : "No"),
         ]
-        return Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
-            ForEach(details, id: \.0) { label, value in
+    }
+
+    private var review: some View {
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 14) {
+            ForEach(reviewDetails, id: \.0) { label, value in
                 GridRow(alignment: .top) {
-                    Text(label).foregroundStyle(.secondary)
+                    Text(label).font(.system(.headline, design: .rounded).weight(.semibold)).foregroundStyle(.secondary)
                     Text(value).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
@@ -659,34 +633,12 @@ struct ProfileEditor: View {
     private func field<Content: View>(
         _ label: String, _ field: Field, optional: Bool = false, @ViewBuilder content: () -> Content
     ) -> some View {
-        Group {
-            if onboarding {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(label).font(.subheadline.weight(.semibold))
-                    content()
-                    if let issue, issue.field == field || field == .salary && issue.field == .maximum {
-                        errorText(issue.message)
-                    }
-                }
-            } else {
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(label).fontWeight(.medium)
-                        if optional {
-                            Text("Optional").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 3)
-                    .frame(width: profileLabelWidth, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        content()
-                        if let issue, issue.field == field && field != .salary {
-                            errorText(issue.message)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        ProfileFieldLayout(label: label, optional: optional, onboarding: onboarding) {
+            content()
+            if let issue, onboarding
+                ? (issue.field == field || field == .salary && issue.field == .maximum)
+                : (issue.field == field && field != .salary) {
+                errorText(issue.message)
             }
         }
         .id(field)
@@ -697,34 +649,16 @@ struct ProfileEditor: View {
     }
 
     private func choice(_ label: String, selected: Bool, help: String = "", action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: selected ? "checkmark.circle.fill" : "circle")
-                .symbolRenderingMode(.hierarchical)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(2)
-        }
-        .buttonStyle(.bordered)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(help)
+        CanvasSingleChoice(title: label, selected: selected, action: action).help(help)
     }
 
-    @ViewBuilder
     private func toggleChoice(_ label: String, _ value: Binding<Bool>) -> some View {
-        if onboarding {
-            choice(label, selected: value.wrappedValue) { value.wrappedValue.toggle() }
-        } else {
-            Toggle(label, isOn: value).toggleStyle(.checkbox)
-        }
+        CanvasChipChoice(title: label, selected: value.wrappedValue) { value.wrappedValue.toggle() }
     }
 
-    @ViewBuilder
-    private func choiceGroup<Content: View>(minimumWidth: CGFloat = 128, @ViewBuilder content: () -> Content) -> some View {
-        if onboarding {
-            HStack(content: content)
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth), alignment: .leading)],
-                      alignment: .leading, spacing: 8, content: content)
-        }
+    private func choiceGroup<Content: View>(minimumWidth: CGFloat = 150, @ViewBuilder content: () -> Content) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth), alignment: .leading)],
+                  alignment: .leading, spacing: 8, content: content)
     }
 
     private func membership(_ values: Binding<[String]>, _ key: String) -> Binding<Bool> {
@@ -735,11 +669,15 @@ struct ProfileEditor: View {
         }
     }
 
-    private func arrangement(_ label: String, _ key: String) -> some View {
-        toggleChoice(label, membership($draft.profile.places.arrangements, key))
+    private func arrangementTile(_ label: String, _ key: String) -> some View {
+        let value = membership($draft.profile.places.arrangements, key)
+        return CanvasTileChoice(title: label, selected: value.wrappedValue) {
+            value.wrappedValue.toggle()
+        }
     }
 
     private func chooseKind(_ key: String) {
+        choosingKind = false
         guard draft.kind != key else { return }
         draft.kind = key
         draft.profile.targets.families = []
@@ -939,11 +877,13 @@ private enum Step: Int, CaseIterable, Identifiable {
         case .review: "Review"
         }
     }
+
+
 }
 
 private enum Field: Hashable {
     case heading, panel, name, site, linkedin, resume, kind, areas, titles, levels, age
-    case city, arrangements, remote, relocate, salary, maximum, currency, authorization, sponsorship, tn
+    case city, arrangements, remote, relocate, salary, maximum, currency, authorization, sponsorship
 }
 
 private struct Issue {

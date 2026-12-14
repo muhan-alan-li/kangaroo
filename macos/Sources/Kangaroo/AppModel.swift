@@ -27,12 +27,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var inferenceModels: [InferenceModel] = []
     @Published private(set) var catalogStatus: SaveStatus = .idle
     @Published private(set) var providerSave: SaveStatus = .idle
+    @Published private(set) var inferenceCheck: SaveStatus = .idle
     @Published private(set) var appearance: AppAppearance = .system
     @Published private(set) var scanShortcut = "cmd-r"
     @Published private(set) var filterShortcut = "cmd-f"
 
     var inferenceAvailable: Bool { snapshot?.supportsInference == true }
 
+    private var updateHandoff = false
+    private var updateReady = false
+    private var updateWaiter: CheckedContinuation<Void, Error>?
     private var workspace: Workspace?
     private var client: ServerConnection?
     private var retry: Task<Void, Never>?
@@ -45,6 +49,8 @@ final class AppModel: ObservableObject {
     private var catalogRequestID: String?
     private var catalogTimeout: Task<Void, Never>?
     private var inferenceSaveID: String?
+    private var inferenceCheckID: String?
+    private var inferenceCheckTimeout: Task<Void, Never>?
     private var pendingPreferences: [String: JSONValue] = [:]
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -66,7 +72,7 @@ final class AppModel: ObservableObject {
     }
 
     private func connect() {
-        guard let workspace else { return }
+        guard !updateHandoff, let workspace else { return }
         connection = .connecting
         let id = UUID()
         connectionID = id
@@ -97,11 +103,23 @@ final class AppModel: ObservableObject {
                 inferenceSaveID = nil
                 providerSave = .failed("Connection lost while saving.")
             }
+            if inferenceCheckID != nil {
+                clearInferenceCheck()
+                inferenceCheck = .failed("Connection lost while testing.")
+            }
             if catalogRequestID != nil {
                 finishCatalogRequest()
                 catalogStatus = .failed("Connection lost while loading models.")
             }
-            if !attemptedLaunch {
+            if updateHandoff {
+                if let waiter = updateWaiter {
+                    updateWaiter = nil
+                    if updateReady { waiter.resume() }
+                    else { updateHandoff = false; attemptedLaunch = false; waiter.resume(throwing: UpdateHandoffError.connectionLost(reason)) }
+                }
+                if updateHandoff { return }
+            }
+            if !attemptedLaunch || (serverProcess != nil && serverProcess?.isRunning == false) {
                 attemptedLaunch = true
                 if serverProcess?.isRunning != true, let workspace, workspace.server != nil {
                     do {
@@ -130,6 +148,11 @@ final class AppModel: ObservableObject {
 
     private func apply(_ event: EventEnvelope.Event) {
         switch event {
+        case .updateReady:
+            if updateHandoff {
+                updateReady = true
+                send("ConfirmUpdateReady")
+            }
         case let .dashboard(value):
             snapshot = value
             scanState = value.scanState
@@ -174,6 +197,10 @@ final class AppModel: ObservableObject {
             finishCatalogRequest()
             inferenceModels = result.models
             catalogStatus = result.error.map(SaveStatus.failed) ?? .saved
+        case let .inferenceChecked(outcome):
+            guard outcome.requestID == inferenceCheckID else { return }
+            clearInferenceCheck()
+            inferenceCheck = outcome.error.map(SaveStatus.failed) ?? .saved
         case let .inferenceSaved(outcome):
             guard outcome.requestID == inferenceSaveID else { return }
             inferenceSaveID = nil
@@ -189,7 +216,8 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult private func send<Payload: Encodable>(_ command: String, payload: Payload?) -> Bool {
-        guard let client, connection == .connected else { return false }
+        guard !updateHandoff || ["PrepareUpdate", "CancelUpdate", "ConfirmUpdateReady"].contains(command),
+              let client, connection == .connected else { return false }
         do {
             var message = try JSONEncoder().encode(CommandEnvelope(name: command, payload: payload))
             message.append(10)
@@ -198,6 +226,51 @@ final class AppModel: ObservableObject {
         } catch {
             message = "Could not encode the request."
             return false
+        }
+    }
+
+    enum UpdateHandoffError: LocalizedError {
+        case unavailable
+        case connectionLost(String)
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return "The helper is not connected."
+            case let .connectionLost(reason): return "The helper disconnected before the update was ready: \(reason)"
+            }
+        }
+    }
+
+    /// Stop accepting work, finish queued jobs and wait until the helper exits.
+    func prepareForUpdate() async throws {
+        guard !updateHandoff, client != nil, connection == .connected else { throw UpdateHandoffError.unavailable }
+        updateHandoff = true
+        updateReady = false
+        retry?.cancel()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                updateWaiter = continuation
+                if !send("PrepareUpdate") {
+                    updateWaiter = nil
+                    updateHandoff = false
+                    continuation.resume(throwing: UpdateHandoffError.unavailable)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelUpdateHandoff() }
+        }
+    }
+
+    /// Resume service if the updater declines or cancels the installation.
+    func cancelUpdateHandoff() {
+        guard updateHandoff else { return }
+        if !updateReady { send("CancelUpdate") }
+        updateHandoff = false
+        updateReady = false
+        attemptedLaunch = false
+        if let waiter = updateWaiter { updateWaiter = nil; waiter.resume(throwing: CancellationError()) }
+        if client == nil {
+            attemptedLaunch = false
+            connect()
         }
     }
 
@@ -270,6 +343,7 @@ final class AppModel: ObservableObject {
 
     func resetInferenceDraft() {
         finishCatalogRequest()
+        clearInferenceCheck()
         inferenceModels = []
         catalogStatus = .idle
         if inferenceSaveID == nil { providerSave = .idle }
@@ -295,6 +369,28 @@ final class AppModel: ObservableObject {
         } else {
             catalogStatus = .failed("The Kangaroo server is unavailable.")
         }
+    }
+
+    func clearInferenceCheck() {
+        inferenceCheckTimeout?.cancel()
+        inferenceCheckTimeout = nil
+        inferenceCheckID = nil
+        inferenceCheck = .idle
+    }
+
+    func checkInference(_ settings: InferenceSettings, key: String) {
+        guard inferenceAvailable, inferenceCheckID == nil else { return }
+        let id = UUID().uuidString
+        if send("CheckInference", payload: InferenceRequest(requestID: id, settings: settings, key: key)) {
+            inferenceCheckID = id
+            inferenceCheck = .saving
+            inferenceCheckTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(35)) } catch { return }
+                guard let self, self.inferenceCheckID == id else { return }
+                self.clearInferenceCheck()
+                self.inferenceCheck = .failed("The Kangaroo helper didn’t reply. Try testing the connection again.")
+            }
+        } else { inferenceCheck = .failed("The Kangaroo server is unavailable.") }
     }
 
     func saveInference(_ settings: InferenceSettings, key: String) {

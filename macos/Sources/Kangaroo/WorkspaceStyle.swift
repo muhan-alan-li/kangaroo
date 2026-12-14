@@ -46,7 +46,7 @@ struct WorkspaceTitle: View {
 
 struct WorkspaceMark: View {
     private var palette = WorkspacePalette()
-    private static let image = Bundle.main.url(forResource: "KangarooMark", withExtension: "png")
+    private static let image = Bundle.main.url(forResource: "KangarooMark", withExtension: "svg")
         .flatMap(NSImage.init(contentsOf:))
 
     var body: some View {

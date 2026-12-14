@@ -38,9 +38,9 @@ struct Workspace {
             socketPath = root.appendingPathComponent("data/state/kangaroo.sock").path
         }
         let candidates = [
-            bundle.executableURL?.deletingLastPathComponent().appendingPathComponent("kangaroo-server"),
+            bundle.bundleURL.appendingPathComponent("Contents/Helpers/KangarooHelper.app/Contents/MacOS/kangaroo-server"),
             root.appendingPathComponent("target/debug/kangaroo-server"),
-        ].compactMap { $0 }
+        ]
         return Workspace(root: root, socketPath: socketPath, server: candidates.first {
             files.isExecutableFile(atPath: $0.path)
         })

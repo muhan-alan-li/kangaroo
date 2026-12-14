@@ -15,16 +15,16 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSSize, NSString};
 use std::cell::RefCell;
 
-/// The menu-bar mark: black on transparent, drawn by `assets/make-icons.py`.
-/// A template image, so the menu bar inverts it for the dark and light themes.
-const MENUBAR_ICON: &[u8] = include_bytes!("../../../assets/kangaroo-menubar.png");
+/// Peek's monochrome vector mark, shared with the SwiftUI workspace.
+const MENUBAR_ICON: &[u8] = include_bytes!("../../../assets/kangaroo-menubar.svg");
 
-/// The mark as AppKit wants it: 20 points square, tinted by the menu bar.
+/// Let AppKit tint the mark for the menu bar's appearance and selection state.
 fn menu_bar_image() -> Option<Retained<NSImage>> {
     let data = NSData::with_bytes(MENUBAR_ICON);
     let image = NSImage::initWithData(NSImage::alloc(), &data)?;
     image.setSize(NSSize::new(22.0, 22.0));
     image.setTemplate(true);
+    image.setAccessibilityDescription(Some(&NSString::from_str("Kangaroo")));
     Some(image)
 }
 
@@ -144,4 +144,15 @@ pub fn run_app() -> Result<()> {
     let app = NSApplication::sharedApplication(mtm);
     app.run();
     Ok(())
+}
+
+#[test]
+fn menu_bar_mark_loads_as_a_template() {
+    let image = menu_bar_image().expect("AppKit should decode the embedded SVG");
+    assert!(image.isTemplate());
+    assert_eq!(image.size(), NSSize::new(22.0, 22.0));
+    assert_eq!(
+        image.accessibilityDescription().unwrap().to_string(),
+        "Kangaroo"
+    );
 }
