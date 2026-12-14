@@ -1,0 +1,104 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.52157,0.84706,0.81176,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "03-Sweep.svg",
+          "name": "Sweep",
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.21961,0.58824,0.55686,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.78000,0.78000,0.78000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.43
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      },
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "image-name": "02-Joey.svg",
+          "name": "Joey",
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.35686,0.76078,0.72549,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.31
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      },
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "image-name": "01-Pouch.svg",
+          "name": "Pouch",
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.78431,0.96863,0.93725,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.54000,0.54000,0.54000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.28
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
