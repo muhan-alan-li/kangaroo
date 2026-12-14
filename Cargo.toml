@@ -9,7 +9,6 @@ members = [
     "crates/kangaroo-engine",
     "crates/kangaroo-brief",
     "crates/kangaroo-server",
-    "crates/kangaroo-app",
 ]
 
 [workspace.package]
