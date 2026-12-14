@@ -2,7 +2,6 @@
 //! Nothing here writes state or touches the network.
 
 use fancy_regex::Regex;
-use serde_yaml::Value as Yaml;
 use std::{collections::HashSet, path::Path, sync::OnceLock};
 
 /// Canonical skill -> the spellings that should match it. The lookaround forms
@@ -337,51 +336,14 @@ fn compiled() -> &'static Vec<(&'static str, Regex)> {
     })
 }
 
-/// The skills the candidate's profile claims, lowercased. A missing profile
-/// yields an empty set: every keyword becomes a gap, which is noisy but never
-/// wrong about what the resume says.
-///
-/// The app's own profile wins. The old workspace file is read as a fallback so a
-/// database and briefs from before onboarding still score the same way.
+/// The skills and target titles from the app profile, lowercased.
 pub fn profile_skills(root: &Path) -> HashSet<String> {
-    if let Ok(Some(profile)) = crate::profile::load_profile(root) {
-        let mut claimed = profile.skills_lower();
-        for title in &profile.targets.titles {
-            claimed.insert(title.trim().to_lowercase());
-        }
-        return claimed;
-    }
-    legacy_profile_skills(root)
-}
-
-fn legacy_profile_skills(root: &Path) -> HashSet<String> {
-    let path = root.join("data/candidate/candidate_profile.yaml");
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(Some(profile)) = crate::profile::load_profile(root) else {
         return HashSet::new();
     };
-    let Ok(profile) = serde_yaml::from_str::<Yaml>(&text) else {
-        return HashSet::new();
-    };
-    let mut claimed = HashSet::new();
-    if let Some(skills) = profile.get("skills").and_then(Yaml::as_mapping) {
-        for value in skills.values() {
-            if let Some(items) = value.as_sequence() {
-                for item in items {
-                    if let Some(item) = item.as_str() {
-                        claimed.insert(item.to_lowercase());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(titles) = profile
-        .get("target")
-        .and_then(|target| target.get("titles"))
-        .and_then(Yaml::as_sequence)
-    {
-        for title in titles.iter().filter_map(Yaml::as_str) {
-            claimed.insert(title.to_lowercase());
-        }
+    let mut claimed = profile.skills_lower();
+    for title in &profile.targets.titles {
+        claimed.insert(title.trim().to_lowercase());
     }
     claimed
 }

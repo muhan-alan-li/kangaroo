@@ -24,9 +24,6 @@ use std::path::{Path, PathBuf};
 pub const PROFILE_DIR: &str = "data/profile";
 pub const PROFILE_FILE: &str = "profile.yaml";
 pub const RESUME_FILE: &str = "resume.md";
-/// The resume path the hand-written workspace used. Read as a fallback so a
-/// profile created before this module still produces briefs.
-const LEGACY_RESUME: &str = "data/candidate/resume-text.md";
 /// The header every written profile carries. `serde_yaml` drops comments, so
 /// the writer puts one back.
 const HEADER: &str = "\
@@ -635,8 +632,7 @@ pub fn save_resume(root: &Path, text: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The resume text, in the order a profile may have left it: the profile's own
-/// path, the app's default file, then the legacy workspace file.
+/// Read the configured resume path or the app's default resume file.
 pub fn resume_text(root: &Path, profile: Option<&Profile>) -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(profile) = profile
@@ -645,7 +641,6 @@ pub fn resume_text(root: &Path, profile: Option<&Profile>) -> String {
         candidates.push(root.join(profile.candidate.resume_path.trim()));
     }
     candidates.push(root.join(PROFILE_DIR).join(RESUME_FILE));
-    candidates.push(root.join(LEGACY_RESUME));
     for path in candidates {
         if let Ok(text) = std::fs::read_to_string(&path)
             && !text.trim().is_empty()
@@ -952,6 +947,29 @@ mod tests {
             Some(80_000)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn web_candidate_files_do_not_supply_desktop_skills_or_resume() {
+        let root = temp_root("standalone");
+        let web = root.join("data/candidate");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(
+            web.join("candidate_profile.yaml"),
+            "skills:\n  languages: [Python]\n",
+        )
+        .unwrap();
+        std::fs::write(web.join("resume-text.md"), "Web resume").unwrap();
+
+        assert!(crate::keywords::profile_skills(&root).is_empty());
+        assert_eq!(resume_text(&root, None), "(resume text is unavailable)");
+
+        let profile = sample();
+        save_profile(&root, &profile).unwrap();
+        save_resume(&root, "Desktop resume").unwrap();
+
+        assert_eq!(resume_text(&root, Some(&profile)), "Desktop resume");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

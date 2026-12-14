@@ -6,7 +6,6 @@
 #   make check           format, lint and test everything
 #
 # This branch builds the SwiftUI dashboard and the Rust engine and menu-bar server.
-# The production Python workspace, web client, container and systemd units live on main.
 #
 # SwiftUI builds require the full Xcode toolchain.
 
